@@ -1,14 +1,14 @@
 import type { Metadata } from "next";
 
 import { EntityIndex } from "../../_components/entity-index";
-import { getPersonIndexData } from "../../../src/server/entity-indexes";
+import { loadPersonIndex } from "../../../src/server/hub-snapshots";
 import { publicRobots } from "../../../src/lib/site";
 import { socialMetadata } from "../../../src/lib/social-metadata";
 
 /**
  * Listagem publica de pessoas - /pt/pessoas/ (porta de entrada; tom NEUTRO).
  *
- * Server component puro: le somente PostgreSQL via `getPersonIndexData`. Zero API
+ * Server component puro: le somente PostgreSQL via `loadPersonIndex`. Zero API
  * externa, zero Gemini e zero TMDB no render. Lista so pessoas com slug canonico
  * pt-BR; cada card linka para /pt/pessoas/[slug]/. Sem idade calculada, sem
  * profissao/bio inventada. Listagem vazia/fina -> noindex.
@@ -65,7 +65,7 @@ const DESCRIPTION =
   "Atores, diretores e equipe de filmes e séries: foto, filmografia e os trabalhos mais conhecidos de cada um, em português.";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { indexability, canonicalUrl } = await getPersonIndexData();
+  const { indexability, canonicalUrl } = await loadPersonIndex();
   const shouldIndex = indexability.decision === "index";
   return {
     title: META_TITLE,
@@ -77,7 +77,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function PersonIndexPage() {
-  const { view, canonicalUrl } = await getPersonIndexData();
+  const { view, canonicalUrl } = await loadPersonIndex();
   return (
     <EntityIndex
       title={TITLE}

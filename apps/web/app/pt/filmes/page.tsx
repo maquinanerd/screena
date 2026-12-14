@@ -21,6 +21,7 @@ import { getHomeUpcomingMovies } from '../../../src/server/home-upcoming'
 import { getPopularRankings } from '../../../src/server/popular-rankings'
 import { getMovieIndexData } from '../../../src/server/entity-indexes'
 import { getNewsIndexData } from '../../../src/server/news-pages'
+import { LISTING_SURFACE, LIVE_SURFACE, surfaceSnapshot } from '../../../src/server/surface-cache'
 import '../../_components/home-like.css'
 
 /**
@@ -79,8 +80,11 @@ const META_TITLE = 'Filmes: fichas, elenco e notícias'
 const DESCRIPTION =
   'Fichas de filmes em português: sinopse, elenco, direção, trailers e onde assistir de forma legal no Brasil.'
 
+/** A listagem, guardada entre visitas (ver `surface-cache.ts`). */
+const loadIndex = () => surfaceSnapshot('movie-index', LISTING_SURFACE, () => getMovieIndexData())
+
 export async function generateMetadata(): Promise<Metadata> {
-  const { indexability, canonicalUrl } = await getMovieIndexData()
+  const { indexability, canonicalUrl } = await loadIndex()
   const shouldIndex = indexability.decision === 'index'
   return {
     title: META_TITLE,
@@ -95,16 +99,17 @@ export default async function MovieCategoryPage() {
 
   const [index, catalog, news, movieHero, tickerItems, upcoming, editorialHighlights, rankings] =
     await Promise.all([
-      getMovieIndexData(),
-      getHomeCatalogData(),
+      loadIndex(),
+      surfaceSnapshot('home-catalog', LIVE_SURFACE, () => getHomeCatalogData()),
+      // Noticia NUNCA e guardada: materia retirada some na visita seguinte.
       getNewsIndexData(),
       // O hero pede o escopo: filtrar a lista da home DEPOIS do corte de 5 era
       // o que deixava a outra vertical sem hero nenhum.
-      getHomeHeroSlides('movies'),
-      getHomeTickerItems('movies'),
-      getHomeUpcomingMovies(),
+      surfaceSnapshot('hero:movies', LIVE_SURFACE, () => getHomeHeroSlides('movies')),
+      surfaceSnapshot('ticker:movies', LIVE_SURFACE, () => getHomeTickerItems('movies')),
+      surfaceSnapshot('upcoming:movies', LIVE_SURFACE, () => getHomeUpcomingMovies()),
       getHomeEditorialHighlights(),
-      getPopularRankings('movies'),
+      surfaceSnapshot('rankings:movies', LIVE_SURFACE, () => getPopularRankings('movies')),
     ])
 
   // SEM FALLBACK para a listagem. `home-catalog.ts` e `trending-snapshot.ts`

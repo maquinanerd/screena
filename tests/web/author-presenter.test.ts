@@ -13,6 +13,7 @@ import {
   authorHrefOf,
   authorSlug,
   buildAuthorDirectory,
+  buildAuthorSummaries,
   describeAuthorProfile,
   findAuthorProfile,
   type AuthorProfileView,
@@ -56,6 +57,29 @@ describe('authorSlug', () => {
     expect(authorHrefOf('—')).toBeNull()
     expect(authorHrefOf(null)).toBeNull()
     expect(authorHrefOf('Pablo Gameleira')).toBe('/pt/autores/pablo-gameleira/')
+  })
+})
+
+describe('buildAuthorSummaries', () => {
+  it('o MESMO resumo que o diretorio completo daria, a partir das contagens do banco', () => {
+    const cards = [
+      card({ slug: 'm3', author: 'ana  souza', dateIso: '2026-09-03T12:00:00.000Z', dateLabel: '3 de setembro de 2026' }),
+      card({ slug: 'm2', author: 'Pablo Gameleira', dateIso: '2026-09-02T12:00:00.000Z', dateLabel: '2 de setembro de 2026' }),
+      card({ slug: 'm1', author: 'Ana Souza', dateIso: '2026-09-01T12:00:00.000Z', dateLabel: '1 de setembro de 2026' }),
+    ]
+    const semMaterias = buildAuthorDirectory(cards).map(({ articles: _articles, ...resumo }) => resumo)
+    const doBanco = buildAuthorSummaries([
+      { name: 'Ana Souza', articleCount: 1, latestDateIso: '2026-09-01T12:00:00.000Z' },
+      { name: 'Pablo Gameleira', articleCount: 1, latestDateIso: '2026-09-02T12:00:00.000Z' },
+      { name: 'ana  souza', articleCount: 1, latestDateIso: '2026-09-03T12:00:00.000Z' },
+      // Assinatura que nao rende slug nao tem pagina, nem aqui nem la.
+      { name: ' — ', articleCount: 5, latestDateIso: '2026-09-09T12:00:00.000Z' },
+    ])
+    expect(doBanco).toEqual(semMaterias)
+    expect(doBanco.map((autor) => [autor.slug, autor.articleCount])).toEqual([
+      ['ana-souza', 2],
+      ['pablo-gameleira', 1],
+    ])
   })
 })
 

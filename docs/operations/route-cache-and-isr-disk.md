@@ -92,6 +92,51 @@ catalogo inteiro por requisicao para exibir 24 cards. Medido no validador com
 | `/pt/pessoas/` depois | 49 | 73 ms |
 | `/pt/` (home) depois | 480 | 95 ms |
 
+**Em producao nao bastou (medido em 14/12/2026).** Com o banco ocupado, os mesmos
+hubs respondiam em segundos, e as paginas sem banco em 0,3 a 0,5 s:
+
+| rota | TTFB medido | Search Console no mesmo dia |
+| --- | ---: | --- |
+| `/pt/` | 5,9 s, 15 s, 45 s | indexada |
+| `/pt/filmes/` | 3,4 a 4,6 s | indexada |
+| `/pt/series/` | 5,4 a 11,6 s | "Detectada, mas nao indexada": nunca rastreada |
+| `/pt/noticias/` | 4 a 11,2 s | desconhecida do Google |
+| `/pt/pessoas/` | 2,9 a 17,3 s | desconhecida do Google |
+| shard estatico do sitemap (o que LISTA esses hubs) | 109,7 s | — |
+
+Que a lentidao seja o motivo de o Google nao ter rastreado tres deles e inferencia,
+nao medida: o sitemap tem 230.767 URLs disputando o mesmo rastreamento.
+
+### 3.1 A memoria das vitrines (`src/server/surface-cache.ts`)
+
+O que a home e as listagens leem do CATALOGO fica guardado na memoria do processo, e
+a recarga roda em segundo plano depois que a visita ja foi respondida:
+
+| superficie | nova por | serve enquanto recarrega ate |
+| --- | ---: | ---: |
+| hero, faixa, rankings, "em breve", "onde assistir", em alta (`LIVE_SURFACE`) | 5 min | 1 h |
+| listagens de filmes, series e pessoas (`LISTING_SURFACE`) | 10 min | 24 h |
+
+- **A rota nao mudou**: continua dinamica e `no-store`. O que se guarda e o dado.
+- **Noticia nunca entra**: despublicar vale na visita seguinte (secao 6). Provado com
+  a memoria ligada e quente em `validate:route-cache`, travado em
+  `tests/web/surface-cache.test.ts`.
+- Um erro na recarga mantem o resultado anterior, com uma linha `[surface-cache]` no
+  log. Sem resultado anterior, o erro sobe como antes.
+- A memoria e do PROCESSO: zera no deploy, e cada replica tem a sua. A primeira visita
+  a cada superficie depois do deploy paga a carga inteira.
+- **Desligar:** `CINERIE_SURFACE_CACHE=off` no ambiente do `screen-app` (runtime,
+  nunca build-arg) e reiniciar. Os validadores que mudam o banco entre duas visitas
+  usam a mesma chave.
+- **Consequencia a declarar:** uma mudanca no catalogo (inclusive ocultar uma imagem
+  ou oferta por licenca) aparece nesses hubs na primeira recarga, e nao na visita
+  seguinte. Se precisar valer na hora, reinicie o servico.
+
+A listagem de noticias ficou barata por outro caminho: o banco escolhe as mais
+recentes e conta o total. Ate 14/12/2026 ela carregava as 8.441 materias no ar para
+mostrar 24, em quatro paginas. O validador nao via, porque nao semeava materia
+nenhuma; agora semeia 4.000, o dobro do teto de linhas.
+
 > **Para o dono:** dar cache de rota a esses seis caminhos exige um build com
 > banco alcancavel, ou um passo de prerender pos-deploy. E decisao de DEPLOY,
 > nao de codigo, e nao foi tomada aqui.

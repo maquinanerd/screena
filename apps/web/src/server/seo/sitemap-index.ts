@@ -109,11 +109,11 @@ import {
   SCORE_METHODOLOGY_PATH,
   WATCH_PATH,
 } from "../../lib/routes";
-import { anticipatedIndexable, getAnticipatedData } from "../anticipated";
-import { getPersonIndexData } from "../entity-indexes";
+import { anticipatedIndexable } from "../anticipated";
+import { loadAnticipated, loadPersonIndex, loadWatchBrowse } from "../hub-snapshots";
 import { getImageDisplayAuthorization } from "../image-license";
-import { getAuthorDirectoryData } from "../news-pages";
-import { getWatchBrowseData, watchBrowseIndexable } from "../watch-browse";
+import { getAuthorSummaries } from "../news-pages";
+import { watchBrowseIndexable } from "../watch-browse";
 import {
   absentDecisionFor,
   isDecisionGateArmed,
@@ -1467,21 +1467,21 @@ export interface StaticHubDecisions {
  * pessoas porque o shard decidia pela contagem do SITEMAP de pessoas (o portao
  * D2), e nao pela da listagem; as outras duas porque nem estavam na lista. Chamar
  * o loader da pagina, e nao reescrever a regra aqui, e o que impede a divergencia
- * de voltar.
+ * de voltar. Os tres primeiros vem pela MESMA porta da pagina (`hub-snapshots.ts`).
  */
 export async function defaultStaticHubDecisions(): Promise<StaticHubDecisions> {
-  const [people, watch, anticipated, authorDirectory] = await Promise.all([
-    getPersonIndexData(),
-    getWatchBrowseData(),
-    getAnticipatedData(),
-    getAuthorDirectoryData(),
+  const [people, watch, anticipated, authors] = await Promise.all([
+    loadPersonIndex(),
+    loadWatchBrowse(),
+    loadAnticipated(),
+    getAuthorSummaries(),
   ]);
   return {
     people: people.indexability.decision === "index",
     watch: watchBrowseIndexable(watch),
     anticipated: anticipatedIndexable(anticipated),
     watchUpdatedAtIso: watch.updatedAtIso,
-    authors: authorDirectory.authors.map((author) => ({
+    authors: authors.map((author) => ({
       path: author.href,
       lastmod: author.latestDateIso,
     })),
@@ -1642,6 +1642,7 @@ async function allEntityCounts(
   language: string,
   coverage: DecisionCoverage,
   guarded: boolean,
+  types: readonly EntitySitemapType[] = ENTITY_TYPES,
 ): Promise<{
   counts: Record<EntitySitemapType, number>;
   maxLastmod: Record<EntitySitemapType, Date | null>;
@@ -1666,7 +1667,7 @@ async function allEntityCounts(
   // um tipo. Agora a consulta que falha tira do index SO o seu tipo — e se o
   // banco inteiro caiu, todos falham um a um e o resultado converge para vazio
   // pelo motivo certo.
-  for (const type of ENTITY_TYPES) {
+  for (const type of types) {
     try {
       const agg = await guardedAggregate(prisma, type, language, coverage, guarded);
       counts[type] = agg.count;
@@ -1680,6 +1681,33 @@ async function allEntityCounts(
     }
   }
   return { counts, maxLastmod, unavailable };
+}
+
+/**
+ * Os tipos cujas contagens decidem rotas do shard ESTATICO: filmes, series e
+ * noticias (home, as tres listagens e Explorar).
+ */
+const STATIC_SHARD_TYPES: readonly EntitySitemapType[] = ENTITY_TYPES.filter(
+  (type) => type === "movies" || type === "series" || type === "news",
+);
+
+/**
+ * As contagens do shard estatico — so as que ele usa.
+ *
+ * Contar todos os tipos para listar 14 enderecos fazia este arquivo responder em
+ * 109,7 s em producao (medido em 14/12/2026): pessoas, temporadas e episodios sao as
+ * contagens caras do sitemap, e nenhuma muda o que sai aqui. A unica que ainda
+ * pode mudar e a de pessoas, em Explorar, e so quando as outras tres estao zeradas.
+ */
+async function staticShardCounts(
+  prisma: PrismaClient,
+  language: string,
+  coverage: DecisionCoverage,
+  guarded: boolean,
+): ReturnType<typeof allEntityCounts> {
+  const base = await allEntityCounts(prisma, language, coverage, guarded, STATIC_SHARD_TYPES);
+  if (STATIC_SHARD_TYPES.some((type) => base.counts[type] > 0)) return base;
+  return allEntityCounts(prisma, language, coverage, guarded, [...STATIC_SHARD_TYPES, "people"]);
 }
 
 function shardId(language: string, type: string, page: number): string {
@@ -1808,7 +1836,7 @@ export async function getSitemapShardXml(
     if (type === "static") {
       if (page !== 1) return null; // so existe 1 shard estatico
       const [{ counts, maxLastmod }, hubs] = await Promise.all([
-        allEntityCounts(prisma, language, coverage, client === undefined),
+        staticShardCounts(prisma, language, coverage, client === undefined),
         (opts?.staticHubDecisions ?? defaultStaticHubDecisions)(),
       ]);
       const routes = eligibleStaticRoutes(counts, maxLastmod, hubs);

@@ -66,7 +66,7 @@ describe('home pública — design canônico (tela 02)', () => {
     // O texto institucional vive numa constante só, usada pelo `<title>` e pelo
     // H1 — duas frases divergiram uma vez e o Google escolheu sozinho qual
     // exibir (28/09/2026). A forma do grafo está em `home-seo-identity.test.ts`.
-    expect(home).toContain("const HOME_TITLE = 'Cinerie — filmes, séries e pessoas'")
+    expect(home).toContain("const HOME_TITLE = 'Cinerie: filmes, séries, estreias e notícias de cinema e TV'")
     expect(home).toContain('<h1 className="visually-hidden">{HOME_TITLE}</h1>')
     // A navegação das seções vive no template compartilhado (HomeLike).
     for (const destination of ['MOVIES_INDEX_PATH', 'SERIES_INDEX_PATH', 'NEWS_INDEX_PATH']) {

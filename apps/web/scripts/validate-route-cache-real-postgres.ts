@@ -30,6 +30,11 @@
  *     requisicao. Com o catalogo semeado grande, o defeito antigo (ler tudo
  *     para mostrar 24) aparece como um numero na casa das dezenas de milhares.
  *
+ *  4. MEMORIA DE VITRINE (`src/server/surface-cache.ts`), num segundo Next com ela
+ *     ligada: a segunda visita nao refaz as consultas do catalogo, e uma materia
+ *     retirada do ar some na visita seguinte mesmo assim. As provas 1 a 3 rodam com
+ *     ela DESLIGADA: medem o que a pagina custa quando a memoria esta vazia.
+ *
  * Uso: pnpm --filter @screena/web validate:route-cache
  * Pre-requisito: `pnpm build` (o script sobe `next start` sobre o build atual).
  */
@@ -100,6 +105,14 @@ const COLLISION_TV_TITLE = "A Passagem (serie)";
 const MOVIE_COUNT = 6_000;
 const SERIES_COUNT = 3_000;
 const PERSON_COUNT = 3_000;
+
+/**
+ * Materias no ar. Producao tinha 8.441 em 14/12/2026, e a listagem carregava TODAS
+ * a cada visita para mostrar 24 — com este validador verde, porque ele nao semeava
+ * materia nenhuma. Tem de ficar acima de `MAX_ROWS_PER_LISTING_REQUEST`: e isso que
+ * faz a prova de volume reprovar quem voltar a ler todas.
+ */
+const ARTICLE_COUNT = 4_000;
 
 /**
  * Teto de linhas lidas do banco por UMA requisicao de listagem.
@@ -223,6 +236,38 @@ async function seedCatalog(sql: Sql): Promise<void> {
 
   await seedRecommendationsAndSlugCollision(sql);
   await seedSeasonGuide(sql);
+  await seedNews(sql);
+}
+
+/** `ARTICLE_COUNT` materias no ar, a nº 1 a mais recente, cada uma ligada a uma obra. */
+async function seedNews(sql: Sql): Promise<void> {
+  await sql.x(`
+    INSERT INTO articles (category, author_name, published_at, read_time_minutes, ai_assisted,
+                          license_status, display_allowed, payload_document_id,
+                          created_at, updated_at)
+    SELECT 'Cinema', CASE WHEN g % 4 = 0 THEN 'Ana Souza' ELSE 'Redacao Cinerie' END,
+           TIMESTAMP '2026-01-01' - g * INTERVAL '1 hour', 3, false,
+           'official', true, 'semente-' || g, now(), now()
+    FROM generate_series(1, ${ARTICLE_COUNT}) AS g
+  `);
+  await sql.x(`
+    INSERT INTO article_translations (article_id, language_code, slug, title, deck, body,
+                                      review_status, index_status, published_at,
+                                      created_at, updated_at)
+    SELECT a.id, ${lit(LANGUAGE)}, 'materia-' || n.g, 'Materia semeada ' || n.g,
+           'Linha fina da materia ' || n.g || '.', repeat('Corpo da materia semeada. ', 60),
+           'published', 'index', a.published_at, now(), now()
+    FROM articles a
+    CROSS JOIN LATERAL (SELECT replace(a.payload_document_id, 'semente-', '')::int AS g) n
+    WHERE a.payload_document_id LIKE 'semente-%'
+  `);
+  await sql.x(`
+    INSERT INTO entity_news_links (article_id, entity_type, entity_id, created_at)
+    SELECT a.id, 'movie'::"EntityType", m.id, now()
+    FROM articles a
+    JOIN movies m ON m.tmdb_id = replace(a.payload_document_id, 'semente-', '')::int
+    WHERE a.payload_document_id LIKE 'semente-%'
+  `);
 }
 
 /**
@@ -519,7 +564,7 @@ async function main(): Promise<void> {
 
   let started = false;
   let disconnect: (() => Promise<void>) | undefined;
-  let server: ChildProcess | undefined;
+  const servers: ChildProcess[] = [];
 
   try {
     try {
@@ -587,7 +632,7 @@ async function main(): Promise<void> {
     record(
       "catalogo grande semeado",
       true,
-      `${MOVIE_COUNT} filmes, ${SERIES_COUNT} series, ${PERSON_COUNT} pessoas, com slug e traducao`,
+      `${MOVIE_COUNT} filmes, ${SERIES_COUNT} series, ${PERSON_COUNT} pessoas, com slug e traducao; ${ARTICLE_COUNT} materias no ar`,
     );
 
     // A pagina gerada SOB DEMANDA e gravada ao lado do build, em
@@ -609,35 +654,50 @@ async function main(): Promise<void> {
 
 
     const nextBin = webRequire.resolve("next/dist/bin/next");
-    server = spawn("node", [nextBin, "start", "-p", String(appPort), "-H", "127.0.0.1"], {
-      cwd: webDir,
-      // O sinal de vida do screen-app (`instrumentation.ts`) grava UMA linha por
-      // minuto em `service_heartbeats`. Este validador conta linha lida por
-      // requisicao em `pg_stat_statements`: um sinal caindo dentro da janela de
-      // medida entraria na conta sem ter nada a ver com a pagina.
-      env: { ...env, NODE_ENV: "production", CINERIE_HEARTBEAT_DISABLED: "true" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.stdout?.on("data", (d: Buffer) => process.stdout.write(`[next] ${d}`));
-    server.stderr?.on("data", (d: Buffer) => process.stderr.write(`[next] ${d}`));
+    const startNext = async (port: number, surfaceCache: "on" | "off"): Promise<string> => {
+      const child = spawn("node", [nextBin, "start", "-p", String(port), "-H", "127.0.0.1"], {
+        cwd: webDir,
+        // O sinal de vida do screen-app (`instrumentation.ts`) grava UMA linha por
+        // minuto em `service_heartbeats`. Este validador conta linha lida por
+        // requisicao em `pg_stat_statements`: um sinal caindo dentro da janela de
+        // medida entraria na conta sem ter nada a ver com a pagina.
+        env: {
+          ...env,
+          NODE_ENV: "production",
+          CINERIE_HEARTBEAT_DISABLED: "true",
+          CINERIE_SURFACE_CACHE: surfaceCache,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      // Antes da espera: se ela estourar, o `finally` ainda derruba este processo.
+      servers.push(child);
+      child.stdout?.on("data", (d: Buffer) => process.stdout.write(`[next] ${d}`));
+      child.stderr?.on("data", (d: Buffer) => process.stderr.write(`[next] ${d}`));
 
-    const base = `http://127.0.0.1:${appPort}`;
-    const deadline = Date.now() + 120_000;
-    let up = false;
-    while (Date.now() < deadline) {
-      try {
-        const res = await fetch(`${base}/api/health/`);
-        if (res.status < 500) {
-          up = true;
-          break;
+      const origin = `http://127.0.0.1:${port}`;
+      const deadline = Date.now() + 120_000;
+      let up = false;
+      while (Date.now() < deadline) {
+        try {
+          const res = await fetch(`${origin}/api/health/`);
+          if (res.status < 500) {
+            up = true;
+            break;
+          }
+        } catch {
+          /* ainda subindo */
         }
-      } catch {
-        /* ainda subindo */
+        await new Promise((r) => setTimeout(r, 700));
       }
-      await new Promise((r) => setTimeout(r, 700));
-    }
-    record("Next.js real respondendo", up, up ? base : "timeout 120s");
-    if (!up) throw new Error("next start nao respondeu");
+      record(
+        `Next.js real respondendo (memoria de vitrine: ${surfaceCache})`,
+        up,
+        up ? origin : "timeout 120s",
+      );
+      if (!up) throw new Error("next start nao respondeu");
+      return origin;
+    };
+    const base = await startNext(appPort, "off");
 
     // ------------------------------------------------------------------ (1)
     // O CABECALHO E CONSEQUENCIA. A MESMA instalacao do Next, no MESMO
@@ -684,6 +744,8 @@ async function main(): Promise<void> {
       ["/pt/filmes/", "listagem de filmes"],
       ["/pt/series/", "listagem de series"],
       ["/pt/pessoas/", "listagem de pessoas"],
+      ["/pt/noticias/", "listagem de noticias"],
+      ["/pt/autores/", "listagem de autores"],
       ["/pt/", "home"],
     ];
     for (const [route, label] of listagens) {
@@ -704,6 +766,68 @@ async function main(): Promise<void> {
         `${total} linhas (teto ${MAX_ROWS_PER_LISTING_REQUEST}); ` +
           `status=${res.status} tempo=${res.ms.toFixed(0)}ms` +
           (top === "" ? "" : `\n        ${top}`),
+      );
+    }
+
+    // ------------------------------------------------------------------ (3b)
+    // NOTICIAS: o banco escolhe as 24 e conta o resto. A prova de volume acima nao
+    // diz se a pagina mostra as certas.
+    const htmlNoticias = await (await fetch(`${base}/pt/noticias/`)).text();
+    const linksDeMateria = htmlNoticias.matchAll(/href="\/pt\/noticias\/materia-(\d+)\/"/g);
+    const mostradas = [...new Set([...linksDeMateria].map((m) => Number(m[1])))].sort(
+      (a, b) => a - b,
+    );
+    record(
+      "noticias: as 24 mais recentes, e nenhuma outra",
+      JSON.stringify(mostradas) === JSON.stringify(Array.from({ length: 24 }, (_, i) => i + 1)),
+      `materias na pagina: ${mostradas.join(",")}`,
+    );
+    const htmlAutores = await (await fetch(`${base}/pt/autores/`)).text();
+    const textoAutores = htmlAutores.replace(/<!-- -->/g, "");
+    const esperadoAna = `${ARTICLE_COUNT / 4} matérias`;
+    const esperadoRedacao = `${ARTICLE_COUNT - ARTICLE_COUNT / 4} matérias`;
+    record(
+      "autores: a contagem de cada um e a do banco inteiro, nao a da listagem",
+      textoAutores.includes(esperadoAna) && textoAutores.includes(esperadoRedacao),
+      `procurado: "${esperadoAna}" e "${esperadoRedacao}"`,
+    );
+
+    // ------------------------------------------------------------------ (3c)
+    // A MEMORIA DE VITRINE, num Next com ela ligada.
+    if (statsOk) {
+      const guardado = await startNext(await freePort(), "on");
+      await resetStatementStats(sql);
+      await probe(`${guardado}/pt/`);
+      const fria = await readStatementStats(sql);
+      await resetStatementStats(sql);
+      const segunda = await probe(`${guardado}/pt/`);
+      const quente = await readStatementStats(sql);
+      const filmesNaQuente = await sql.q<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM pg_stat_statements
+         WHERE query NOT LIKE '%pg_stat_statements%' AND query ~ 'FROM movies|"movies"'`,
+      );
+      record(
+        "memoria de vitrine: a SEGUNDA visita a home nao refaz as consultas do catalogo",
+        segunda.status === 200 && (filmesNaQuente[0]?.n ?? -1) === 0 && quente.total < fria.total,
+        `1a visita: ${fria.total} linhas | 2a: ${quente.total} linhas, ` +
+          `${filmesNaQuente[0]?.n ?? "?"} consulta(s) em filmes | tempo=${segunda.ms.toFixed(0)}ms`,
+      );
+
+      // O limite que nao pode ceder: materia retirada do ar some na VISITA SEGUINTE,
+      // com a memoria ligada e quente.
+      const alvo = 'href="/pt/noticias/materia-1/"';
+      const antes = (await (await fetch(`${guardado}/pt/`)).text()).includes(alvo);
+      await sql.x(
+        `UPDATE article_translations SET review_status = 'blocked' WHERE slug = 'materia-1'`,
+      );
+      const depois = (await (await fetch(`${guardado}/pt/`)).text()).includes(alvo);
+      await sql.x(
+        `UPDATE article_translations SET review_status = 'published' WHERE slug = 'materia-1'`,
+      );
+      record(
+        "memoria de vitrine: materia RETIRADA some da home na visita seguinte",
+        antes && !depois,
+        `${alvo} antes=${antes ? "presente" : "AUSENTE"} depois=${depois ? "PRESENTE" : "ausente"}`,
       );
     }
 
@@ -972,7 +1096,7 @@ async function main(): Promise<void> {
       }
     }
   } finally {
-    server?.kill();
+    for (const child of servers) child.kill();
     if (disconnect) await disconnect().catch(() => undefined);
     if (started) await pg.stop().catch(() => undefined);
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });

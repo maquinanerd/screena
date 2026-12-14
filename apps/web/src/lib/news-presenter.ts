@@ -28,7 +28,8 @@ export const NEWS_RENDERABLE_REVIEW_STATUSES = ["human_reviewed", "published"] a
 const NEWS_RENDERABLE_REVIEW_SET: ReadonlySet<string> = new Set(NEWS_RENDERABLE_REVIEW_STATUSES);
 
 /** Licencas que permitem exibir o artigo em pagina publica (invariante 6). */
-const DISPLAYABLE_LICENSES: ReadonlySet<string> = new Set(["official", "licensed", "third_party"]);
+export const NEWS_DISPLAYABLE_LICENSES = ["official", "licensed", "third_party"] as const;
+const DISPLAYABLE_LICENSES: ReadonlySet<string> = new Set(NEWS_DISPLAYABLE_LICENSES);
 
 /** Itens exibidos na listagem (featured + feed) por pagina; sem paginacao. */
 export const NEWS_INDEX_LIMIT = 24;
@@ -633,13 +634,22 @@ export function buildPublishableNewsCards(
   return cards;
 }
 
-/** Listagem: publicaveis, ordenados por data desc (depois titulo), com featured. */
+/**
+ * Listagem: publicaveis, ordenados por data desc (depois titulo), com featured.
+ *
+ * `publishableTotal` e quantas materias publicaveis existem NO BANCO, quando
+ * `items` traz so as mais recentes (o caso da pagina: o banco seleciona, aqui se
+ * apresenta). Sem ele, `items` e o conjunto inteiro. O total nunca fica abaixo do
+ * que a tela mostra, nem acima de zero sem uma materia para mostrar.
+ */
 export function buildNewsIndexView(
   items: NewsListItemInput[],
   nowIso: string,
+  publishableTotal?: number,
 ): NewsIndexView {
   const cards = buildPublishableNewsCards(items, nowIso);
-  const totalCount = cards.length;
+  const totalCount =
+    cards.length === 0 ? 0 : Math.max(cards.length, publishableTotal ?? cards.length);
   const capped = cards.slice(0, NEWS_INDEX_LIMIT);
   return {
     featured: capped[0] ?? null,

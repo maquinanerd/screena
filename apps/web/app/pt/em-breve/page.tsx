@@ -7,7 +7,8 @@ import { EmptyState } from '../../_components/ds'
 import { HOME_PATH, SITE_URL, canonicalPublicUrl, publicRobots } from '../../../src/lib/site'
 import { socialMetadata } from '../../../src/lib/social-metadata'
 import { ANTICIPATED_PATH } from '../../../src/lib/routes'
-import { anticipatedIndexable, getAnticipatedData } from '../../../src/server/anticipated'
+import { anticipatedIndexable } from '../../../src/server/anticipated'
+import { loadAnticipated } from '../../../src/server/hub-snapshots'
 import './anticipated.css'
 
 /**
@@ -62,7 +63,7 @@ const DESCRIPTION =
   'Próximas estreias de filmes, séries, temporadas e episódios, com as datas de lançamento já confirmadas no catálogo da Cinerie.'
 
 export async function generateMetadata(): Promise<Metadata> {
-  const data = await getAnticipatedData()
+  const data = await loadAnticipated()
   return {
     title: META_TITLE,
     description: DESCRIPTION,
@@ -79,7 +80,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function AnticipatedPage() {
-  const { cards, total } = await getAnticipatedData()
+  const { cards, total } = await loadAnticipated()
   const canonicalUrl = canonicalPublicUrl(ANTICIPATED_PATH)
 
   const breadcrumbJsonLd = {

@@ -111,6 +111,8 @@ async function servePublicPage(databaseUrl: string): Promise<void> {
     ...process.env,
     DATABASE_URL: databaseUrl,
     NODE_ENV: 'production',
+    // As provas mudam o banco entre duas visitas: sem memoria de vitrine.
+    CINERIE_SURFACE_CACHE: 'off',
     CINERIE_PUBLIC_SITE_URL: 'https://cinerie.com',
     CINERIE_PUBLIC_INDEXING_ENABLED: 'true',
   }

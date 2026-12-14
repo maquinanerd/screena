@@ -46,7 +46,7 @@ describe('governança SEO: home entity-first e grafo de identidade', () => {
     const raw = read(HOME_REL)
     const code = withoutComments(raw)
     expect(countMatches(code, /<h1[\s>]/g)).toBe(1)
-    expect(raw).toContain("const HOME_TITLE = 'Cinerie — filmes, séries e pessoas'")
+    expect(raw).toContain("const HOME_TITLE = 'Cinerie: filmes, séries, estreias e notícias de cinema e TV'")
     // Design canônico (tela 02): o H1 institucional é visually-hidden — o hero
     // exibe o TÍTULO DO DESTAQUE, não o nome do site. O H1 continua único,
     // estável e com o mesmo texto institucional.
@@ -58,6 +58,22 @@ describe('governança SEO: home entity-first e grafo de identidade', () => {
     // foi exatamente o que deixou as duas divergirem sem ninguém ver.
     expect(code).toContain('className="visually-hidden">{HOME_TITLE}</h1>')
     expect(code).toContain('title: { absolute: HOME_TITLE }')
+  })
+
+  /**
+   * O resultado da busca pela marca (14/12/2026): o Google ignorava a descricao
+   * antiga e montava o trecho com os titulos dos cards. A descricao tem de
+   * responder sozinha "o que e a Cinerie" — comeca pela marca, cita as secoes do
+   * menu e cabe no resultado sem corte.
+   */
+  it('descrição da home: começa pela marca, cita as seções e cabe no resultado', () => {
+    const description = /const HOME_DESCRIPTION =\s*'([^']+)'/.exec(read(HOME_REL))?.[1] ?? ''
+    expect(description).toMatch(/^A Cinerie /)
+    expect(description.length).toBeGreaterThanOrEqual(110)
+    expect(description.length).toBeLessThanOrEqual(155)
+    for (const section of ['filmes', 'séries', 'estreias', 'filmografia', 'notícias']) {
+      expect(description, section).toContain(section)
+    }
   })
 
   it('home emite a organização e o WebSite, sem SearchAction nem AggregateRating', () => {
@@ -136,12 +152,21 @@ describe('governança SEO: home entity-first e grafo de identidade', () => {
    * UM no por identidade (auditoria de SEO, M7): `Organization.url` era `/pt/`,
    * `WebSite.url` era `/`, o `publisher` apontava para a origem sem barra, e nao
    * havia `@id`. A regra vive em `@screena/seo`; a home tem de usa-la.
+   *
+   * CORRIGIDO em 14/12/2026: o conserto de 11/09 pos `/pt/` tambem no `WebSite`, e
+   * o Google nao aceita subdiretorio ali — a busca passou a exibir "cinerie.com"
+   * no lugar do nome. A Organization fica na home canonica; o WebSite, na raiz.
    */
-  it('grafo de identidade: @id por no, a MESMA URL publica, e o WebSite aponta a Organization', () => {
+  it('grafo de identidade: @id por no, WebSite na RAIZ do dominio e apontando a Organization', () => {
     const code = withoutComments(read(HOME_REL))
     expect(code).toContain("'@id': organizationId(SITE_URL)")
     expect(code).toContain("'@id': websiteId(SITE_URL)")
-    expect(code.match(/url: publicHomeUrl\(SITE_URL\)/g)).toHaveLength(2)
+    expect(code.match(/url: publicHomeUrl\(SITE_URL\)/g)).toHaveLength(1)
+    const website = code.slice(code.indexOf('const HOME_WEBSITE_JSONLD'))
+    expect(website).toContain('url: siteRootUrl(SITE_URL)')
+    expect(website).toContain("name: 'Cinerie'")
+    // O dominio como nome alternativo autorizaria "cinerie.com" no resultado.
+    expect(website).not.toContain('alternateName')
     expect(code).toContain("publisher: { '@id': organizationId(SITE_URL) }")
     // A home canonica do pacote e a rota real do site — nunca duas verdades.
     expect(PUBLIC_HOME_PATH).toBe(HOME_PATH)

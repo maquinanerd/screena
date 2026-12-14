@@ -81,6 +81,13 @@
  * 12 mil entidades: `/pt/filmes/` caiu de dezenas de milhares de linhas por
  * requisicao para 289, e de segundos para ~100 ms.
  *
+ * No banco ocupado de producao, isso nao bastou: em 14/12/2026 a home respondia em
+ * 5 a 45 s e as listagens em 3 a 17 s. Desde entao o resultado do CATALOGO de cada
+ * hub fica guardado na memoria do processo (`src/server/surface-cache.ts`): a
+ * visita responde com o guardado e a recarga roda depois. A rota continua
+ * `public-dynamic` e `no-store` — o que se guarda e o dado, nao a pagina —, e
+ * NOTICIA nunca e guardada, pelo motivo (b).
+ *
  * PARA O DONO: dar cache de rota a esses seis caminhos exige um build com banco
  * alcancavel (ou um passo de prerender pos-deploy). E decisao de deploy.
  *

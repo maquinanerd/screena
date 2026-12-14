@@ -40,8 +40,8 @@ import {
 const NOW = "2026-07-01T00:00:00.000Z";
 
 const buildNewsCard = (input: NewsListItemInput) => buildNewsCardAt(input, NOW);
-const buildNewsIndexView = (items: NewsListItemInput[]) =>
-  buildNewsIndexViewAt(items, NOW);
+const buildNewsIndexView = (items: NewsListItemInput[], total?: number) =>
+  buildNewsIndexViewAt(items, NOW, total);
 
 const LONG_BODY = "x".repeat(MIN_ARTICLE_BODY_CHARS);
 
@@ -197,6 +197,18 @@ describe("buildNewsIndexView", () => {
     expect(view.featured?.title).toBe("B");
     expect(view.cards.map((c) => c.title)).toEqual(["C", "A"]);
     expect(view.hasMore).toBe(false);
+  });
+
+  it("com o total do banco: conta tudo o que existe, e mostra so o que foi carregado", () => {
+    const view = buildNewsIndexView([item(), item({ slug: "b", title: "B" })], 8441);
+    expect(view.totalCount).toBe(8441);
+    expect(view.hasMore).toBe(true);
+    expect([view.featured, ...view.cards]).toHaveLength(2);
+    // O presenter e o gate final: se ele recusou tudo, a pagina esta vazia e o
+    // total do banco nao a torna indexavel.
+    expect(buildNewsIndexView([item({ reviewStatus: "draft" })], 8441).totalCount).toBe(0);
+    // Total defasado (a contagem viu menos do que a tela mostra): vale a tela.
+    expect(buildNewsIndexView([item(), item({ slug: "b", title: "B" })], 1).totalCount).toBe(2);
   });
 });
 
