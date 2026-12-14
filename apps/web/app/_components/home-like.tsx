@@ -33,6 +33,20 @@ import { MOVIES_INDEX_PATH, NEWS_INDEX_PATH, SERIES_INDEX_PATH } from '../../src
  * home-like + bandas showMoviesBand/showSeriesBand", mudando dataset, acento e
  * logo por contexto (o acento vem do data-vertical da pagina; o logo, do
  * header por rota). Ordem EXATA do 02-home.html.
+ *
+ * ============ `data-nosnippet`: O TRECHO DA BUSCA NAO SAI DAQUI ============
+ *
+ * Tudo neste template e vitrine: titulo de obra, "Ver detalhes", numero de
+ * ranking, chamada de materia. Como era o UNICO texto das tres paginas, o Google
+ * montava o trecho da home com ele — "Filmes em alta · Dia Ruim · … · Ver
+ * detalhes. Seu mes em…" (medido na busca em 14/12/2026) — e ignorava a
+ * descricao. O atributo tira estes blocos SO do trecho: os links continuam sendo
+ * seguidos, o texto continua contando para a relevancia e a indexacao nao muda.
+ * Sem ele, a descricao de cada pagina (`meta description`) volta a ser a fonte.
+ *
+ * Mora num `div` porque o Google so o aceita em `div`, `section` e `span`, e no
+ * HTML do SERVIDOR: ele pede que nao seja posto nem tirado por JavaScript.
+ * https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag#data-nosnippet-attr
  */
 
 /**
@@ -279,7 +293,7 @@ export function HomeLike({
       0 || hasEditorial
 
   return (
-    <>
+    <div data-nosnippet="">
       {heroSlides.length > 0 ? <HomeHeroCarousel slides={heroSlides} /> : null}
 
       {/* Faixa amarela: CARROSSEL de novidades reais (episódio, estreia de
@@ -503,6 +517,6 @@ export function HomeLike({
           </EmptyState>
         </div>
       ) : null}
-    </>
+    </div>
   )
 }

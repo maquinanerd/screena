@@ -9,7 +9,8 @@ import { decideRouteSection } from '../../../src/lib/section-absence'
 import { groupBrowseProvidersByBrand } from '../../../src/lib/watch-browse-brands'
 import { HOME_PATH, SITE_URL, canonicalPublicUrl, publicRobots } from '../../../src/lib/site'
 import { socialMetadata } from '../../../src/lib/social-metadata'
-import { getWatchBrowseData, watchBrowseIndexable } from '../../../src/server/watch-browse'
+import { loadWatchBrowse } from '../../../src/server/hub-snapshots'
+import { watchBrowseIndexable } from '../../../src/server/watch-browse'
 import './watch.css'
 
 /**
@@ -87,7 +88,7 @@ function formatUpdatedAt(iso: string | null): string | null {
 }
 
 export async function generateMetadata(): Promise<Metadata> {
-  const data = await getWatchBrowseData()
+  const data = await loadWatchBrowse()
   return {
     title: META_TITLE,
     description: DESCRIPTION,
@@ -108,7 +109,7 @@ export default async function WatchBrowsePage() {
   // `attributions` continua sendo resolvido por `getWatchBrowseData` (é
   // procedência das ofertas), mas a página não o desestrutura mais: desde
   // 2026-08-13 o crédito de fonte vive só no rodapé global.
-  const { providers, updatedAtIso } = await getWatchBrowseData()
+  const { providers, updatedAtIso } = await loadWatchBrowse()
   const updatedLabel = formatUpdatedAt(updatedAtIso)
   const canonicalUrl = canonicalPublicUrl(BROWSE_PATH)
 

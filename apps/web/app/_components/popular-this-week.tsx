@@ -16,11 +16,16 @@
  *
  * ============ O ESTADO VIVE NA URL ============
  *
- * A aba ativa vai para `?ranking=<slug>` via `history.replaceState`: o link fica
- * compartilhavel e sobrevive ao refresh (o servidor le o param e ja renderiza a
- * aba certa). `replaceState` e nao `pushState` de proposito — o botao "voltar"
- * do navegador pertence a navegacao entre paginas, nao a troca de recorte
- * dentro de uma secao.
+ * A aba ESCOLHIDA vai para `?ranking=<slug>` via `history.replaceState`: o link
+ * fica compartilhavel e sobrevive ao refresh (o param e lido na montagem).
+ * `replaceState` e nao `pushState` de proposito — o botao "voltar" do navegador
+ * pertence a navegacao entre paginas, nao a troca de recorte dentro de uma secao.
+ *
+ * SO DEPOIS DE UMA ESCOLHA (14/12/2026). Ate aqui a URL era reescrita na
+ * montagem, sem clique nenhum: TODA visita a home virava `/pt/?ranking=filmes`, e
+ * era esse o endereco que se copiava, se compartilhava e chegava ao Google — que
+ * o rastreou em 13/12/2026 como pagina alternativa da home. Um endereco a mais
+ * para a mesma pagina, sem ninguem ter pedido recorte nenhum.
  *
  * ============ O CARD E POSTER + NUMERO ============
  *
@@ -87,9 +92,10 @@ export function PopularThisWeek({
   // default veio vazia (`initialRankingSlug`). Deriva so dos paineis, nunca da
   // URL: o HTML do servidor nao depende de `?ranking=` e a rota segue guardavel.
   const [active, setActive] = useState<RankingTabSlug>(() => initialRankingSlug(vertical, panels))
-  // Marca se o leitor ja escolheu uma aba nesta sessao. Sem isso, o efeito que
-  // le a URL brigaria com o clique: `replaceState` escreve `?ranking=` e a
-  // leitura seguinte reafirmaria o mesmo valor a cada render.
+  // Marca se o leitor ja escolheu uma aba nesta sessao. Faz duas coisas: impede
+  // que o efeito que le a URL brigue com o clique (`replaceState` escreve
+  // `?ranking=` e a leitura seguinte reafirmaria o mesmo valor a cada render), e
+  // e o que autoriza escrever na URL — sem escolha, o endereco fica intacto.
   const escolhaDoLeitor = useRef(false)
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const panelRef = useRef<HTMLDivElement>(null)
@@ -111,7 +117,7 @@ export function PopularThisWeek({
   // rota inteira ser refeita a cada clique, o que reintroduziria exatamente o
   // salto de layout que esta secao nao pode ter — e invalidaria o cache.
   useEffect(() => {
-    if (activePanel === undefined) return
+    if (activePanel === undefined || !escolhaDoLeitor.current) return
     const url = new URL(window.location.href)
     if (url.searchParams.get(RANKING_QUERY_PARAM) === activePanel.tab.slug) return
     url.searchParams.set(RANKING_QUERY_PARAM, activePanel.tab.slug)

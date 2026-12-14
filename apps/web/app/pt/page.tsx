@@ -5,6 +5,7 @@ import {
   publicHomeUrl,
   publishingPrinciplesUrl,
   serializeJsonLd,
+  siteRootUrl,
   websiteId,
 } from '@screena/seo'
 
@@ -43,6 +44,7 @@ import { getHomeHeroSlides } from '../../src/server/home-hero'
 import { getHomeTickerItems } from '../../src/server/home-ticker'
 import { getHomeUpcomingMixed } from '../../src/server/home-upcoming'
 import { getNewsIndexData } from '../../src/server/news-pages'
+import { LIVE_SURFACE, surfaceSnapshot } from '../../src/server/surface-cache'
 import '../_components/home-like.css'
 
 /**
@@ -100,17 +102,31 @@ export const dynamic = 'force-dynamic'
  * "Cinerie — filmes, séries e pessoas". O buscador exibiu o H1 — ou seja, as
  * duas frases competiram e a que estava fora do `<title>` ganhou.
  *
- * Fica valendo o texto do H1, que e o institucional do handoff canonico (tela
- * 02) e esta travado por dois guards. O que tinha derivado era o titulo.
+ * O TEXTO mudou em 14/12/2026, a pedido do dono. "Filmes, séries e pessoas"
+ * descrevia o catalogo por dentro; quem busca a marca quer saber o que encontra:
+ * filmes, series, estreias e noticias.
+ *
+ * "Onde assistir" fica FORA do titulo e da descricao de proposito: a governanca
+ * proibe a home de prometer streaming (`check-invariants.mjs` e
+ * `no-fake-streaming-in-ui.test.ts`), e a pagina propria dele ja diz isso.
  */
-const HOME_TITLE = 'Cinerie — filmes, séries e pessoas'
+const HOME_TITLE = 'Cinerie: filmes, séries, estreias e notícias de cinema e TV'
+/**
+ * A descricao comeca pela marca e cabe inteira no resultado (ate ~155
+ * caracteres). Cada item e uma coisa que o site tem: a ficha com sinopse, elenco
+ * e trailer; a lista `/pt/em-breve/`; a ficha de pessoa; as noticias.
+ *
+ * A anterior ("Base editorial de entretenimento em português…") falava do site, e
+ * nao do que se acha nele, e punha a marca no fim. O Google a ignorava e montava
+ * o trecho com os titulos dos cards — ver `data-nosnippet` em `home-like.tsx`.
+ */
 const HOME_DESCRIPTION =
-  'Base editorial de entretenimento em português: fichas de filmes e séries, perfis de pessoas e notícias com curadoria própria da redação da Cinerie.'
+  'A Cinerie reúne filmes e séries com sinopse, elenco e trailer, as próximas estreias, a filmografia de atores e diretores e as notícias de cinema e TV.'
 
-// UM no por identidade, com `@id`, e a MESMA URL publica — a home canonica — na
-// Organization, no WebSite e no `publisher` das materias. Ate 11/09/2026 eram tres
-// enderecos (`/pt/`, `/` e a origem sem barra) e nenhum `@id` (auditoria de SEO,
-// M7). A regra vive em `@screena/seo` (`site-identity.ts`).
+// UM no por identidade, com `@id` (auditoria de SEO, M7). A Organization e o
+// `publisher` das materias apontam para a home canonica; o WebSite aponta para a
+// RAIZ do dominio, que e a unica forma que o Google aceita para o nome do site.
+// A regra vive em `@screena/seo` (`site-identity.ts`).
 const HOME_ORGANIZATION_JSONLD = {
   '@context': 'https://schema.org',
   // `NewsMediaOrganization` e SUBTIPO de `Organization`: o buscador continua
@@ -179,7 +195,10 @@ const HOME_WEBSITE_JSONLD = {
   '@type': 'WebSite',
   '@id': websiteId(SITE_URL),
   name: 'Cinerie',
-  url: publicHomeUrl(SITE_URL),
+  // Sem `alternateName`: a unica alternativa seria o proprio dominio, e "cinerie.com"
+  // no lugar da marca e justamente o que se quer tirar do resultado.
+  // A raiz, e NAO `publicHomeUrl`: com `/pt/` aqui a busca exibia "cinerie.com".
+  url: siteRootUrl(SITE_URL),
   inLanguage: 'pt-BR',
   publisher: { '@id': organizationId(SITE_URL) },
 }
@@ -191,6 +210,9 @@ const HOME_WEBSITE_JSONLD = {
  * trilhos em alta e "Em breve" — passa pelo MESMO portão de relevância do
  * sitemap (`src/server/showcase-relevance.ts`). A regra mora nos getters, e vale
  * igual em `/pt/filmes`, `/pt/series` e `/pt/explorar`.
+ *
+ * O CATALOGO vem guardado entre visitas (`surfaceSnapshot`); as NOTICIAS, nunca:
+ * materia retirada do ar tem de sumir na visita seguinte (ver `surface-cache.ts`).
  */
 async function getHomeData() {
   const [
@@ -202,16 +224,16 @@ async function getHomeData() {
     editorialHighlights,
     rankings,
   ] = await Promise.all([
-    getHomeCatalogData(),
+    surfaceSnapshot('home-catalog', LIVE_SURFACE, () => getHomeCatalogData()),
     getNewsIndexData(),
     // A home é a UNIÃO: escopo `home` mantém a composição canônica (filmes por
     // ano desc, depois séries) e as duas bandas ligadas — e o trilho "Em breve"
     // segue a mesma regra, com o dataset misto.
-    getHomeHeroSlides('home'),
-    getHomeUpcomingMixed(),
-    getHomeTickerItems('home'),
+    surfaceSnapshot('hero:home', LIVE_SURFACE, () => getHomeHeroSlides('home')),
+    surfaceSnapshot('upcoming:mixed', LIVE_SURFACE, () => getHomeUpcomingMixed()),
+    surfaceSnapshot('ticker:home', LIVE_SURFACE, () => getHomeTickerItems('home')),
     getHomeEditorialHighlights(),
-    getPopularRankings('home'),
+    surfaceSnapshot('rankings:home', LIVE_SURFACE, () => getPopularRankings('home')),
   ])
 
   const sourceNews = [

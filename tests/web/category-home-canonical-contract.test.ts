@@ -103,7 +103,9 @@ describe('categorias (tela 04) e índice de pessoas', () => {
   })
 
   it('pessoas continua um índice fino com o contrato compartilhado', () => {
-    expect(people).toContain('getPersonIndexData')
+    // O loader vem pela memoria de vitrine, a mesma porta que o sitemap usa.
+    expect(people).toContain('loadPersonIndex')
+    expect(read('apps/web/src/server/hub-snapshots.ts')).toContain('getPersonIndexData()')
     expect(people).toContain('<EntityIndex')
     expect(people).toContain('vertical="person"')
     const posterCard = read('apps/web/app/_components/ds.tsx')

@@ -768,7 +768,8 @@ async function main(): Promise<void> {
     const nextBin = webRequire.resolve("next/dist/bin/next");
     server = spawn("node", [nextBin, "start", "-p", String(appPort), "-H", "127.0.0.1"], {
       cwd: webDir,
-      env: { ...env, NODE_ENV: "production" },
+      // As provas mudam o banco entre duas visitas: sem memoria de vitrine.
+      env: { ...env, NODE_ENV: "production", CINERIE_SURFACE_CACHE: "off" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     server.stdout?.on("data", (d: Buffer) => process.stdout.write(`[next] ${d}`));

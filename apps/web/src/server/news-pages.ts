@@ -20,7 +20,12 @@ import {
   type ArticleBodyBlock,
   type ArticleBodyHydration,
 } from "../lib/article-body-presenter";
-import { buildAuthorDirectory, type AuthorProfileView } from "../lib/author-presenter";
+import {
+  buildAuthorDirectory,
+  buildAuthorSummaries,
+  type AuthorProfileView,
+  type AuthorSummaryView,
+} from "../lib/author-presenter";
 import { SITE_URL } from "../lib/site";
 import {
   buildNewsArticleView,
@@ -32,6 +37,8 @@ import {
   isNewsAttributionSatisfied,
   isPublishableArticle,
   isSufficientBody,
+  NEWS_DISPLAYABLE_LICENSES,
+  NEWS_INDEX_LIMIT,
   NEWS_RENDERABLE_REVIEW_STATUSES,
   resolvePublishedIso,
   type NewsArticleView,
@@ -55,8 +62,8 @@ const NEWS_CLASSIFYING_LINK_TYPES = ["movie", "tv", "person"] as const;
  * Colunas do asset de capa (`editorial_media_assets`) que o render consome.
  *
  * SO estas quatro. A linha tem licenca, hash, chave de storage e MIME — nada
- * disso e assunto de render, e trazer coluna a mais numa listagem sem `take`
- * (ver `getNewsIndexData`) multiplica payload por artigo publicado.
+ * disso e assunto de render, e coluna a mais numa listagem multiplica payload
+ * por materia (a pagina de autor le todas as dele).
  *
  * Custo: `heroMediaAsset` e relacao to-one e o schema NAO liga o preview
  * `relationJoins`, entao o Prisma resolve com UMA consulta extra em lote
@@ -101,20 +108,56 @@ function newsCanonicalUrl(slug: string): string {
 }
 
 /**
- * Os itens crus de TODAS as materias renderizaveis, com o vinculo de vertical.
- *
- * Uma leitura por requisicao (`cache`), compartilhada pela listagem
- * (`getNewsIndexData`) e pelas paginas de autor (`getAuthorDirectoryData`): as
- * duas decidem "publicavel" sobre o MESMO conjunto — senao uma materia no ar
- * linkaria para uma pagina de autor que nao a lista.
+ * "Publicavel", em SQL — o espelho de `isPublishableArticle` +
+ * `isNewsAttributionSatisfied`, para o BANCO escolher e contar sem trazer materia
+ * nenhuma para ca. `$1` e o idioma. As listas saem das constantes do presenter,
+ * entao as duas versoes nao podem divergir; e o presenter continua sendo o gate
+ * final do que aparece (o que o SQL deixar passar a mais, ele tira).
  */
-const loadNewsListItems = cache(async (): Promise<NewsListItemInput[]> => {
+const PUBLISHED_AT_SQL = "COALESCE(at.published_at, a.published_at)";
+const sqlList = (values: readonly string[]): string => values.map((v) => `'${v}'`).join(", ");
+const PUBLISHABLE_ARTICLES_SQL = `
+  FROM article_translations at JOIN articles a ON a.id = at.article_id
+  WHERE at.language_code = $1
+    AND at.review_status IN (${sqlList(NEWS_RENDERABLE_REVIEW_STATUSES)})
+    AND a.license_status IN (${sqlList(NEWS_DISPLAYABLE_LICENSES)})
+    AND a.display_allowed = true
+    AND BTRIM(at.slug) <> '' AND BTRIM(at.title) <> ''
+    AND ${PUBLISHED_AT_SQL} <= (NOW() AT TIME ZONE 'UTC')
+    AND (a.requires_attribution = false OR BTRIM(COALESCE(a.source_name, '')) <> '')
+    AND (a.requires_linkback = false OR BTRIM(COALESCE(a.source_url, '')) <> '')`;
+
+/** As mais recentes, e quantas ha ao todo. O desempate e o da tela: titulo. */
+const LATEST_ARTICLES_SQL = `
+  SELECT at.id, COUNT(*) OVER ()::int AS total ${PUBLISHABLE_ARTICLES_SQL}
+  ORDER BY ${PUBLISHED_AT_SQL} DESC, at.title ASC, at.id DESC
+  LIMIT $2`;
+
+const AUTHOR_SIGNATURES_SQL = `
+  SELECT a.author_name AS name, COUNT(*)::int AS n, MAX(${PUBLISHED_AT_SQL}) AS latest
+  ${PUBLISHABLE_ARTICLES_SQL}
+    AND BTRIM(COALESCE(a.author_name, '')) <> ''
+  GROUP BY a.author_name`;
+
+/**
+ * Quantas materias a listagem carrega: o dobro do que mostra. A folga cobre a
+ * materia que o SQL aceita e o presenter recusa (um titulo so de quebra de linha,
+ * por exemplo) sem deixar buraco na tela.
+ */
+const NEWS_INDEX_FETCH = NEWS_INDEX_LIMIT * 2;
+
+/**
+ * Os itens crus das materias renderizaveis, com o vinculo de vertical: as de `ids`,
+ * ou TODAS quando `ids` nao vem (so a pagina de um autor, que lista todas as dele).
+ */
+async function loadNewsListItems(ids?: readonly bigint[]): Promise<NewsListItemInput[]> {
   const prisma = getPrismaClient();
 
   const rows = await prisma.articleTranslation.findMany({
     where: {
       languageCode: LANGUAGE_CODE,
       reviewStatus: { in: [...NEWS_RENDERABLE_REVIEW_STATUSES] },
+      ...(ids === undefined ? {} : { id: { in: [...ids] } }),
     },
     select: {
       articleId: true,
@@ -185,14 +228,29 @@ const loadNewsListItems = cache(async (): Promise<NewsListItemInput[]> => {
   }));
 
   return items;
-});
+}
 
+/**
+ * A listagem de noticias (`/pt/noticias/`, home, `/pt/filmes/`, `/pt/series/`).
+ *
+ * O BANCO escolhe as mais recentes e conta o total; so as escolhidas sao
+ * carregadas. Ate 14/12/2026 esta funcao carregava TODAS as materias publicadas,
+ * com autor, capa e vinculos, para mostrar 24: com 8.441 materias no ar, era a
+ * leitura mais cara de quatro paginas, refeita a cada visita. E a cada visita ela
+ * continua sendo feita, de proposito: despublicar uma materia vale na requisicao
+ * seguinte (ver `surface-cache.ts`, "o que nunca pode entrar aqui").
+ */
 export const getNewsIndexData = cache(async (): Promise<NewsIndexData> => {
-  const items = await loadNewsListItems();
+  const latest = await getPrismaClient().$queryRawUnsafe<{ id: bigint; total: number }[]>(
+    LATEST_ARTICLES_SQL,
+    LANGUAGE_CODE,
+    NEWS_INDEX_FETCH,
+  );
+  const items = latest.length === 0 ? [] : await loadNewsListItems(latest.map((row) => row.id));
   // Instante da avaliacao: mantem materia agendada (published_at futuro) fora
   // da listagem. Capturado UMA vez para que todos os cards do mesmo request
   // sejam avaliados contra o mesmo relogio.
-  const view = buildNewsIndexView(items, new Date().toISOString());
+  const view = buildNewsIndexView(items, new Date().toISOString(), latest[0]?.total);
   return {
     view,
     indexability: evaluateNewsIndexIndexability({ itemCount: view.totalCount }),
@@ -204,6 +262,23 @@ export interface AuthorDirectoryData {
   /** Uma entrada por assinatura com materia no ar, da mais recente para a mais antiga. */
   readonly authors: readonly AuthorProfileView[];
 }
+
+/**
+ * Quem assina as materias publicaveis, quantas cada um assina e a data da ultima —
+ * sem carregar as materias. E o que a listagem `/pt/autores/` e o sitemap mostram.
+ */
+export const getAuthorSummaries = cache(async (): Promise<readonly AuthorSummaryView[]> => {
+  const rows = await getPrismaClient().$queryRawUnsafe<
+    { name: string; n: number; latest: Date | null }[]
+  >(AUTHOR_SIGNATURES_SQL, LANGUAGE_CODE);
+  return buildAuthorSummaries(
+    rows.map((row) => ({
+      name: row.name,
+      articleCount: row.n,
+      latestDateIso: isoDate(row.latest),
+    })),
+  );
+});
 
 /**
  * Quem assina as materias publicaveis, e as materias de cada um.

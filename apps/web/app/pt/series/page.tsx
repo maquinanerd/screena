@@ -20,6 +20,7 @@ import { getHomeTickerItems } from '../../../src/server/home-ticker'
 import { getHomeUpcomingSeries } from '../../../src/server/home-upcoming'
 import { getPopularRankings } from '../../../src/server/popular-rankings'
 import { getNewsIndexData } from '../../../src/server/news-pages'
+import { LISTING_SURFACE, LIVE_SURFACE, surfaceSnapshot } from '../../../src/server/surface-cache'
 import { getSeriesIndexData } from '../../../src/server/entity-indexes'
 import '../../_components/home-like.css'
 
@@ -77,8 +78,11 @@ const META_TITLE = 'Séries: fichas, temporadas e elenco'
 const DESCRIPTION =
   'Fichas de séries em português: sinopse, temporadas, episódios, elenco e onde assistir de forma legal no Brasil.'
 
+/** A listagem, guardada entre visitas (ver `surface-cache.ts`). */
+const loadIndex = () => surfaceSnapshot('series-index', LISTING_SURFACE, () => getSeriesIndexData())
+
 export async function generateMetadata(): Promise<Metadata> {
-  const { indexability, canonicalUrl } = await getSeriesIndexData()
+  const { indexability, canonicalUrl } = await loadIndex()
   const shouldIndex = indexability.decision === 'index'
   return {
     title: META_TITLE,
@@ -92,18 +96,19 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function SeriesCategoryPage() {
   const [index, catalog, news, seriesHero, tickerItems, upcoming, editorialHighlights, rankings] =
     await Promise.all([
-      getSeriesIndexData(),
+      loadIndex(),
       // "Séries da semana" lê o TRENDING (mesma fonte da home), não `index`.
-      getHomeCatalogData(),
+      surfaceSnapshot('home-catalog', LIVE_SURFACE, () => getHomeCatalogData()),
+      // Noticia NUNCA e guardada: materia retirada some na visita seguinte.
       getNewsIndexData(),
       // O hero desta rota vem do escopo `series`. Antes ele vinha da lista da home
       // já cortada em 5 — e como filmes entram primeiro nessa lista, com 129
       // filmes em produção a página de séries nunca recebia um slide sequer.
-      getHomeHeroSlides('series'),
-      getHomeTickerItems('series'),
-      getHomeUpcomingSeries(),
+      surfaceSnapshot('hero:series', LIVE_SURFACE, () => getHomeHeroSlides('series')),
+      surfaceSnapshot('ticker:series', LIVE_SURFACE, () => getHomeTickerItems('series')),
+      surfaceSnapshot('upcoming:series', LIVE_SURFACE, () => getHomeUpcomingSeries()),
       getHomeEditorialHighlights(),
-      getPopularRankings('series'),
+      surfaceSnapshot('rankings:series', LIVE_SURFACE, () => getPopularRankings('series')),
     ])
 
   // Só matérias com vínculo `tv` persistido: a página de séries não lista a

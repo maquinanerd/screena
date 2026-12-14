@@ -177,4 +177,15 @@ describe('Popular essa semana — a aba e controle de cliente', () => {
     expect(visibleText()).toContain('Título de Streaming')
     expect(visibleText()).not.toContain('Título de Clássicos')
   })
+
+  it('(8) SEM CLIQUE, a URL fica como o leitor a abriu: a pagina nao inventa um segundo endereco', () => {
+    mount('movies')
+    expect(window.location.href).toBe(new URL('/pt/filmes/', window.location.href).href)
+  })
+
+  it('(9) o deep link continua na URL depois de aplicado', () => {
+    window.history.replaceState({}, '', '/pt/filmes/?ranking=classicos')
+    mount('movies')
+    expect(new URL(window.location.href).searchParams.get('ranking')).toBe('classicos')
+  })
 })

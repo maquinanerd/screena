@@ -9,7 +9,7 @@ import { trailBreadcrumbJsonLd, type TrailStep } from '../../../src/lib/institut
 import { AUTHORS_INDEX_PATH } from '../../../src/lib/routes'
 import { SITE_URL, canonicalPublicUrl, publicRobots } from '../../../src/lib/site'
 import { socialMetadata } from '../../../src/lib/social-metadata'
-import { getAuthorDirectoryData } from '../../../src/server/news-pages'
+import { getAuthorSummaries } from '../../../src/server/news-pages'
 import '../../_components/legal.css'
 
 /**
@@ -32,7 +32,7 @@ const DESCRIPTION = 'Quem assina as not√≠cias publicadas na Cinerie, com as mat√
 const TRAIL: readonly TrailStep[] = [{ label: TITLE, href: null }]
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { authors } = await getAuthorDirectoryData()
+  const authors = await getAuthorSummaries()
   const canonicalUrl = canonicalPublicUrl(AUTHORS_INDEX_PATH)
   return {
     title: META_TITLE,
@@ -51,7 +51,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function AuthorsIndexPage() {
-  const { authors } = await getAuthorDirectoryData()
+  const authors = await getAuthorSummaries()
   const canonicalUrl = canonicalPublicUrl(AUTHORS_INDEX_PATH)
 
   const collectionJsonLd: Record<string, unknown> = {

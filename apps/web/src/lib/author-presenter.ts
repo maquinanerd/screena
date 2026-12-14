@@ -29,7 +29,7 @@
  * nenhum.
  */
 
-import type { NewsCardView } from "./news-presenter";
+import { formatNewsDate, type NewsCardView } from "./news-presenter";
 import { authorPath } from "./routes";
 
 /** Marcas combinantes, escritas ESCAPADAS (mesma decisao de `group-label-rule.ts`). */
@@ -53,7 +53,8 @@ export function authorHrefOf(name: string | null): string | null {
   return slug === null ? null : authorPath(slug);
 }
 
-export interface AuthorProfileView {
+/** Um autor na listagem `/pt/autores/` e no sitemap: quem e, quantas materias, de quando. */
+export interface AuthorSummaryView {
   readonly slug: string;
   /** O nome como assina a materia mais recente. */
   readonly name: string;
@@ -62,6 +63,10 @@ export interface AuthorProfileView {
   /** Data da materia mais recente, ou `null` quando nenhuma tem data. */
   readonly latestDateIso: string | null;
   readonly latestDateLabel: string | null;
+}
+
+/** A pagina de um autor: o resumo e as materias dele. */
+export interface AuthorProfileView extends AuthorSummaryView {
   /** Da mais recente para a mais antiga — a ordem em que as materias chegam. */
   readonly articles: readonly NewsCardView[];
 }
@@ -99,14 +104,58 @@ export function buildAuthorDirectory(cards: readonly NewsCardView[]): AuthorProf
     });
   }
 
-  directory.sort((a, b) => {
-    const ad = a.latestDateIso ?? "";
-    const bd = b.latestDateIso ?? "";
-    if (ad !== bd) return ad < bd ? 1 : -1;
-    if (a.name === b.name) return 0;
-    return a.name < b.name ? -1 : 1;
-  });
-  return directory;
+  return directory.sort(byLatestThenName);
+}
+
+/** Pela materia mais recente; empate, pelo nome. */
+function byLatestThenName(a: AuthorSummaryView, b: AuthorSummaryView): number {
+  const ad = a.latestDateIso ?? "";
+  const bd = b.latestDateIso ?? "";
+  if (ad !== bd) return ad < bd ? 1 : -1;
+  if (a.name === b.name) return 0;
+  return a.name < b.name ? -1 : 1;
+}
+
+/** Uma assinatura como o banco a agrupa: a grafia exata, quantas materias, a data da ultima. */
+export interface AuthorSignatureRow {
+  readonly name: string;
+  readonly articleCount: number;
+  readonly latestDateIso: string | null;
+}
+
+/**
+ * O resumo dos autores a partir das assinaturas JA contadas pelo banco. O mesmo
+ * resultado de `buildAuthorDirectory` sem as materias: grafias que dao o mesmo
+ * slug viram um autor so, com o nome da grafia mais recente.
+ */
+export function buildAuthorSummaries(rows: readonly AuthorSignatureRow[]): AuthorSummaryView[] {
+  const bySlug = new Map<string, AuthorSignatureRow>();
+  for (const row of rows) {
+    const name = row.name.trim();
+    const slug = authorSlug(name);
+    if (slug === null) continue;
+    const seen = bySlug.get(slug);
+    if (seen === undefined) {
+      bySlug.set(slug, { ...row, name });
+      continue;
+    }
+    const newer = (row.latestDateIso ?? "") > (seen.latestDateIso ?? "");
+    bySlug.set(slug, {
+      name: newer ? name : seen.name,
+      articleCount: seen.articleCount + row.articleCount,
+      latestDateIso: newer ? row.latestDateIso : seen.latestDateIso,
+    });
+  }
+  return [...bySlug]
+    .map(([slug, row]) => ({
+      slug,
+      name: row.name,
+      href: authorPath(slug),
+      articleCount: row.articleCount,
+      latestDateIso: row.latestDateIso,
+      latestDateLabel: formatNewsDate(row.latestDateIso),
+    }))
+    .sort(byLatestThenName);
 }
 
 /** A pagina de UM autor, pelo slug da URL. So o slug canonico casa. */

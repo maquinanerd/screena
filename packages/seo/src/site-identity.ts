@@ -7,9 +7,22 @@
  * buscador nao tem como saber que o `publisher` de cada materia e a MESMA
  * `Organization` da home.
  *
- * Agora ha um `@id` por no (`/#organization`, `/#website`) e UMA URL publica em
- * todos: a home canonica. O `@id` e identificador, nao endereco a visitar — o
- * fragmento o separa de qualquer pagina.
+ * Agora ha um `@id` por no (`/#organization`, `/#website`). O `@id` e
+ * identificador, nao endereco a visitar — o fragmento o separa de qualquer pagina.
+ *
+ * ============================================================================
+ * A URL DO `WebSite` E A RAIZ DO DOMINIO, E NAO A HOME `/pt/` (14/12/2026)
+ * ============================================================================
+ * A auditoria de 11/09 pos a MESMA URL (`/pt/`) na organizacao e no site. Para a
+ * organizacao esta certo. Para o `WebSite` nao: e dele que o Google tira o NOME
+ * DO SITE no resultado da busca, e a regra dele e que o `url` seja a home no
+ * nivel do dominio ou do subdominio — um subdiretorio (`/pt/`) e declarado NAO
+ * suportado. Com `/pt/` ali o buscador descartava a marcacao e escrevia
+ * "cinerie.com" no lugar de "Cinerie" (medido na busca em 14/12/2026).
+ *
+ * A raiz redireciona para `/pt/`, e isso e aceito: o Google segue o redirect e le
+ * a marcacao na pagina de destino.
+ * https://developers.google.com/search/docs/appearance/site-names
  */
 
 /** A home publica canonica. pt-BR e o unico idioma publicado (invariante 7). */
@@ -29,9 +42,17 @@ export function websiteId(origin: string): string {
   return `${trimmedOrigin(origin)}/#website`;
 }
 
-/** A URL publica da organizacao e do site: a home canonica. */
+/** A URL publica da organizacao (e do `publisher` das materias): a home canonica. */
 export function publicHomeUrl(origin: string): string {
   return `${trimmedOrigin(origin)}${PUBLIC_HOME_PATH}`;
+}
+
+/**
+ * A URL do no `WebSite`: a RAIZ do dominio, com barra. Ver o cabecalho — um
+ * subdiretorio aqui faz o buscador ignorar o nome do site.
+ */
+export function siteRootUrl(origin: string): string {
+  return `${trimmedOrigin(origin)}/`;
 }
 
 /**
