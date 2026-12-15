@@ -13,6 +13,7 @@ import {
   describeDatabaseFailure,
   describeSchemaDiagnosis,
   diagnoseSchema,
+  endPoolAndWait,
   isDatabaseGoneError,
   type SchemaExpectation,
   type SchemaProbe,
@@ -216,5 +217,40 @@ describe('describeDatabaseFailure', () => {
   it('sobrevive a valor nao-objeto', () => {
     expect(describeDatabaseFailure(undefined)).toBe('erro desconhecido')
     expect(describeDatabaseFailure('socket fechado')).toBe('socket fechado')
+  })
+})
+
+describe('endPoolAndWait', () => {
+  /** Como o `pg.Pool`: `end()` resolve na hora; cada conexao fecha depois. */
+  function fakePool(total: number) {
+    let onRemove: () => void = () => undefined
+    return {
+      totalCount: total,
+      on: (_event: 'remove', listener: () => void) => {
+        onRemove = listener
+      },
+      end: () => Promise.resolve(),
+      closeOne: () => {
+        onRemove()
+      },
+    }
+  }
+
+  it('so resolve depois que a ULTIMA conexao fechou, e nao quando `end()` resolve', async () => {
+    const pool = fakePool(2)
+    let done = false
+    const ended = endPoolAndWait(pool).then(() => {
+      done = true
+    })
+    pool.closeOne()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(done).toBe(false)
+    pool.closeOne()
+    await ended
+    expect(done).toBe(true)
+  })
+
+  it('pool sem conexao nenhuma nao espera por ninguem', async () => {
+    await expect(endPoolAndWait(fakePool(0))).resolves.toBeUndefined()
   })
 })

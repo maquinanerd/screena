@@ -240,3 +240,35 @@ export function describeSchemaDiagnosis(
     formatMigrationOutput(context.migrationOutput),
   ].join('\n')
 }
+
+/** O que o teardown usa do `pg.Pool`. */
+export interface EndablePool {
+  readonly totalCount: number
+  on(event: 'remove', listener: () => void): unknown
+  end(): Promise<void>
+}
+
+/**
+ * Fecha o pool e espera as conexoes FECHAREM.
+ *
+ * `pool.end()` sozinho nao espera: ele resolve assim que tira as conexoes ociosas
+ * da lista, com os sockets ainda abertos. O `pg_ctl stop -m fast` que vem em
+ * seguida alcanca esses backends e responde `57P01`, que chega ao vitest como erro
+ * nao tratado — todos os testes verdes e o processo saindo em 1. Ficou escondido
+ * enquanto o Payload prendia uma conexao para sempre (o teto de 5s do teardown
+ * dava tempo aos sockets); desde a 3.94 ele a devolve, e `end()` resolve na hora.
+ *
+ * `remove` e emitido quando a conexao terminou de fechar.
+ */
+export async function endPoolAndWait(pool: EndablePool): Promise<void> {
+  let open = pool.totalCount
+  const closed = new Promise<void>((resolve) => {
+    if (open === 0) resolve()
+    pool.on('remove', () => {
+      open -= 1
+      if (open === 0) resolve()
+    })
+  })
+  await pool.end()
+  await closed
+}

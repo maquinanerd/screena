@@ -48,7 +48,9 @@ import {
   describeDatabaseFailure,
   describeSchemaDiagnosis,
   diagnoseSchema,
+  endPoolAndWait,
   isDatabaseGoneError,
+  type EndablePool,
   type SchemaExpectation,
   type SchemaProbe,
 } from './harness-diagnostics.js'
@@ -468,8 +470,7 @@ async function shutdownHarness(resources: HarnessResources): Promise<void> {
   // conexoes terminam por decisao nossa, nao por morte do servidor.
   if (resources.payload !== undefined) {
     try {
-      const pool = (resources.payload.db as unknown as { pool?: { end?: () => Promise<void> } })
-        .pool
+      const pool = (resources.payload.db as unknown as { pool?: EndablePool }).pool
       // COM TETO. `pool.end()` espera cada cliente em uso ser devolvido, e um
       // cliente que nunca volta — transacao abortada, por exemplo — trava o
       // teardown para sempre (o hook estourava os 300s). O teto de 5s tenta o
@@ -477,7 +478,7 @@ async function shutdownHarness(resources: HarnessResources): Promise<void> {
       // esta terminando de qualquer forma, e derrubar o banco depois de
       // tentar fechar e melhor do que nao tentar.
       await Promise.race([
-        pool?.end?.() ?? Promise.resolve(),
+        pool === undefined ? Promise.resolve() : endPoolAndWait(pool),
         new Promise((resolve) => setTimeout(resolve, 5_000)),
       ])
     } catch {
