@@ -47,7 +47,7 @@ filme/serie).
 
 ### Sitemap paginado (extensao da Fase 3)
 - Novos tipos `seasons` e `episodes` no sitemap paginado NO PostgreSQL: `COUNT`
-  no index, `LIMIT/OFFSET` por shard, `ORDER BY` deterministico (chave primaria),
+  no index, cortes de id por shard (`OFFSET` ate 23/12/2026), `ORDER BY` deterministico (chave primaria),
   TODAS as exclusoes no `WHERE` (idioma publicado, serie com slug canonico + nome,
   decisao vigente `!= index` da temporada/episodio). URL composta via
   `seasonPath`/`episodePath`. Parser estrito aceita

@@ -843,7 +843,7 @@ async function main(): Promise<void> {
       await desvio(`/pt/filmes/${COLLISION_SLUG}/`),
       await desvio(`/pt/series/${COLLISION_SLUG}/`),
     ];
-    const inexistente = await desvio("/pt/filmes/nao-existe-em-lugar-nenhum/");
+    const semObra = await desvio("/pt/filmes/nao-existe-em-lugar-nenhum/");
     record(
       "serie pedida como filme: 308 direto para a serie, tambem na segunda visita",
       trocado.every((r) => r.startsWith("308 ") && r.endsWith(`/pt/series/${serie?.slug}/`)),
@@ -851,8 +851,8 @@ async function main(): Promise<void> {
     );
     record(
       "slug nas DUAS verticais nao desvia, e o que nao existe continua 404",
-      nasDuas.every((r) => r === "200") && inexistente === "404",
-      `${nasDuas.join(" | ")} | inexistente: ${inexistente}`,
+      nasDuas.every((r) => r === "200") && semObra === "404",
+      `${nasDuas.join(" | ")} | inexistente: ${semObra}`,
     );
 
     // ------------------------------------------------------------------ (3c)
@@ -891,6 +891,49 @@ async function main(): Promise<void> {
         "memoria de vitrine: materia RETIRADA some da home na visita seguinte",
         antes && !depois,
         `${alvo} antes=${antes ? "presente" : "AUSENTE"} depois=${depois ? "PRESENTE" : "ausente"}`,
+      );
+
+      // O SITEMAP COM A MEMORIA LIGADA, que e como ele roda em producao.
+      const contagens = async (): Promise<number> =>
+        (
+          await sql.q<{ n: number }>(
+            `SELECT COALESCE(SUM(calls), 0)::int AS n FROM pg_stat_statements
+             WHERE query NOT LIKE '%pg_stat_statements%' AND query LIKE '%ROW_NUMBER() OVER (ORDER BY u.id)%'`,
+          )
+        )[0]?.n ?? -1;
+      const pedirIndex = async () => {
+        await resetStatementStats(sql);
+        const resposta = await fetch(`${guardado}/sitemap.xml`);
+        const xml = await resposta.text();
+        return { status: resposta.status, arquivos: (xml.match(/<loc>/g) ?? []).length, contou: await contagens() };
+      };
+      const primeiroIndex = await pedirIndex();
+      const segundoIndex = await pedirIndex();
+      record(
+        "sitemap: o index conta uma vez por tipo, e a segunda visita nao conta de novo",
+        primeiroIndex.status === 200 &&
+          segundoIndex.status === 200 &&
+          primeiroIndex.arquivos > 0 &&
+          segundoIndex.arquivos === primeiroIndex.arquivos &&
+          primeiroIndex.contou === 6 &&
+          segundoIndex.contou === 0,
+        `1a: ${primeiroIndex.status}, ${primeiroIndex.arquivos} arquivos, ${primeiroIndex.contou} contagens | ` +
+          `2a: ${segundoIndex.status}, ${segundoIndex.arquivos} arquivos, ${segundoIndex.contou} contagens`,
+      );
+
+      // A memoria guarda a contagem, nunca os enderecos: materia retirada some do arquivo.
+      const noArquivo = async () =>
+        (await (await fetch(`${guardado}/sitemaps/sitemap-pt-BR-news-1.xml`)).text()).includes(
+          "/pt/noticias/materia-1/<",
+        );
+      const listada = await noArquivo();
+      await sql.x(`UPDATE article_translations SET review_status = 'blocked' WHERE slug = 'materia-1'`);
+      const aindaListada = await noArquivo();
+      await sql.x(`UPDATE article_translations SET review_status = 'published' WHERE slug = 'materia-1'`);
+      record(
+        "sitemap: materia RETIRADA some do arquivo na leitura seguinte, com a contagem guardada",
+        listada && !aindaListada,
+        `antes=${listada ? "presente" : "AUSENTE"} depois=${aindaListada ? "PRESENTE" : "ausente"}`,
       );
     }
 

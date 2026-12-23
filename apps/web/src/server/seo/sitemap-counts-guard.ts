@@ -36,6 +36,14 @@
  * 6. FILA (`serial`): as contagens de um mesmo guarda rodam uma de cada vez. Sem
  *    isso, a primeira visita ao index depois de um deploy poria pessoas,
  *    temporadas e episodios para disputar o mesmo disco ao mesmo tempo.
+ * 7. FALHA LENTA (`slowFailureMs`): contagem que falha DEPOIS do prazo ja nao tem
+ *    ninguem esperando por ela. O guarda a registra e a lembra: enquanto ela for
+ *    recente, a resposta sai com o anterior ou com o ERRO dela, sem disparar outra
+ *    contagem condenada; depois disso, a nova tentativa que passar do prazo tambem
+ *    sobe o erro conhecido. Sem isto, cada visita recomecava do zero, dava sempre
+ *    "ainda nao terminou" e o index inteiro ficava em 503 por causa de um tipo.
+ *    Falha rapida (banco fora por um instante) nao entra aqui: a visita seguinte
+ *    conta de novo.
  *
  * POR QUE 4 E 5 (medido em producao em 23/12/2026): tres pedidos seguidos ao
  * `/sitemap.xml` passaram dos 100 s da borda. O prazo era POR TIPO, e o index soma
@@ -84,6 +92,10 @@ export interface CountsGuardOptions<T> {
   readonly serial?: boolean;
   /** Se o resultado pode virar o "anterior" (default: sempre). */
   readonly isStorable?: (value: T) => boolean;
+  /** Por quanto tempo uma falha LENTA dispensa nova tentativa (default: zero). */
+  readonly slowFailureMs?: number;
+  /** Chamado em toda contagem que falha, com ou sem alguem esperando por ela. */
+  readonly onFailure?: (event: { readonly key: string; readonly error: unknown }) => void;
   /** Chamado quando a resposta usa o anterior por prazo ou erro. */
   readonly onStale?: (event: { readonly key: string; readonly reason: "deadline" | "error"; readonly error?: unknown }) => void;
   /** Relogio injetavel (testes). */
@@ -100,14 +112,21 @@ interface StoredCount<T> {
   readonly storedAt: number;
 }
 
+interface SlowFailure {
+  readonly error: unknown;
+  readonly failedAt: number;
+}
+
 export function createCountsGuard<T>(options: CountsGuardOptions<T>): CountsGuard<T> {
   const isStorable = options.isStorable ?? (() => true);
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => Date.now());
   const windowOf = options.window ?? (() => NO_COUNTS_WINDOW);
   const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const previous = new Map<string, StoredCount<T>>();
   const inFlight = new Map<string, Promise<T>>();
+  const slowFailures = new Map<string, SlowFailure>();
+  const slowFailureMs = options.slowFailureMs ?? 0;
   let lane: Promise<unknown> = Promise.resolve();
 
   /** Na fila, a contagem so comeca quando a anterior termina, com sucesso ou nao. */
@@ -124,11 +143,22 @@ export function createCountsGuard<T>(options: CountsGuardOptions<T>): CountsGuar
   function start(key: string, load: () => Promise<T>): Promise<T> {
     const running = inFlight.get(key);
     if (running !== undefined) return running;
+    // Do inicio da CONTAGEM, e nao do pedido: esperar a vez na fila nao a torna lenta.
+    let startedAt = now();
     const fresh = (async () => {
       try {
-        const value = await run(load);
+        const value = await run(() => {
+          startedAt = now();
+          return load();
+        });
         if (isStorable(value)) previous.set(key, { value, storedAt: now() });
+        slowFailures.delete(key);
         return value;
+      } catch (error) {
+        const failedAt = now();
+        if (failedAt - startedAt >= options.deadlineMs) slowFailures.set(key, { error, failedAt });
+        options.onFailure?.({ key, error });
+        throw error;
       } finally {
         inFlight.delete(key);
       }
@@ -143,6 +173,13 @@ export function createCountsGuard<T>(options: CountsGuardOptions<T>): CountsGuar
       const { freshMs, staleMs } = windowOf();
       const age = before === undefined ? Number.POSITIVE_INFINITY : now() - before.storedAt;
       if (before !== undefined && age < freshMs) return before.value;
+
+      const failure = slowFailures.get(key);
+      if (failure !== undefined && !inFlight.has(key) && now() - failure.failedAt < slowFailureMs) {
+        if (before === undefined) throw failure.error;
+        options.onStale?.({ key, reason: "error", error: failure.error });
+        return before.value;
+      }
 
       const fresh = start(key, load);
       if (before !== undefined && age < staleMs) {
@@ -165,6 +202,7 @@ export function createCountsGuard<T>(options: CountsGuardOptions<T>): CountsGuar
         if (outcome.kind === "value") return outcome.value;
         if (before === undefined) {
           if (outcome.kind === "error") throw outcome.error;
+          if (failure !== undefined) throw failure.error;
           throw new SitemapCountsPendingError(key);
         }
         if (outcome.kind === "error") options.onStale?.({ key, reason: "error", error: outcome.error });
@@ -177,6 +215,7 @@ export function createCountsGuard<T>(options: CountsGuardOptions<T>): CountsGuar
     reset() {
       previous.clear();
       inFlight.clear();
+      slowFailures.clear();
       lane = Promise.resolve();
     },
   };

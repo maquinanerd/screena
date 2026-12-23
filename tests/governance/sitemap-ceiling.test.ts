@@ -243,9 +243,13 @@ class FakeDb {
 
     const isCount = sql.includes("COUNT(*)::int AS n");
     const slice = (todas: Entity[]) => {
-      // O corte da pagina anterior e o unico bigint da consulta de pagina.
-      const after = (q.values.find((v) => typeof v === "bigint") as bigint | undefined) ?? 0n;
-      const rows = todas.filter((r) => r.id === undefined || BigInt(r.id) > after);
+      // Os dois unicos bigint da consulta de pagina: o corte da anterior e o desta.
+      const [after = 0n, upTo] = q.values.filter((v) => typeof v === "bigint") as bigint[];
+      const rows = todas.filter(
+        (r) =>
+          r.id === undefined ||
+          (BigInt(r.id) > after && (upTo === undefined || BigInt(r.id) <= upTo)),
+      );
       const nums = q.values.filter((v) => typeof v === "number") as number[];
       // [.., limit, offset] — a paginacao e sempre os DOIS ultimos numericos.
       const offset = nums.length >= 2 ? (nums[nums.length - 1] ?? 0) : 0;

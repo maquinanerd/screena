@@ -66,7 +66,7 @@ const NEWS_CLASSIFYING_LINK_TYPES = ["movie", "tv", "person"] as const;
  *
  * SO estas quatro. A linha tem licenca, hash, chave de storage e MIME — nada
  * disso e assunto de render, e coluna a mais numa listagem multiplica payload
- * por materia (a pagina de autor le todas as dele).
+ * por materia (a pagina de autor le ate cem).
  *
  * Custo: `heroMediaAsset` e relacao to-one e o schema NAO liga o preview
  * `relationJoins`, entao o Prisma resolve com UMA consulta extra em lote

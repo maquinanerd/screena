@@ -51,7 +51,7 @@ export async function runSitemapWarmup(
   }
 }
 
-/** Agenda o aquecimento, uma vez por processo. Devolve se agendou. */
+/** Agenda o aquecimento. Quem chama (`register()`) roda uma vez por processo. Devolve se agendou. */
 export function scheduleSitemapWarmup(env: NodeJS.ProcessEnv = process.env): boolean {
   if (!shouldWarmSitemap(env)) return false;
   const timer = setTimeout(() => void runSitemapWarmup(), SITEMAP_WARMUP_DELAY_MS);
