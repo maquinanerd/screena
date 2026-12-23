@@ -28,7 +28,8 @@ export const dynamic = 'force-dynamic'
 
 const TITLE = 'Autores'
 const META_TITLE = 'Autores das notícias da Cinerie'
-const DESCRIPTION = 'Quem assina as notícias publicadas na Cinerie, com as matérias de cada autor.'
+const DESCRIPTION =
+  'Quem assina as notícias de cinema e séries publicadas na Cinerie: a lista de autores, com todas as matérias de cada um.'
 const TRAIL: readonly TrailStep[] = [{ label: TITLE, href: null }]
 
 export async function generateMetadata(): Promise<Metadata> {

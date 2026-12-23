@@ -19,18 +19,16 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Metadata } from 'next'
 
 vi.mock('../../../src/server/news-pages', () => ({
-  getAuthorDirectoryData: async () => ({
-    authors: [
-      {
-        slug: 'pablo-gameleira',
-        name: 'Pablo Gameleira',
-        href: '/pt/autores/pablo-gameleira/',
-        articleCount: 381,
-        latestDateIso: '2026-09-14',
-        latestDateLabel: '14 de setembro de 2026',
-        articles: [],
-      },
-    ],
+  getAuthorProfile: async (slug: string, page: number) => ({
+    slug,
+    name: 'Pablo Gameleira',
+    href: '/pt/autores/pablo-gameleira/',
+    articleCount: 381,
+    latestDateIso: '2026-09-14',
+    latestDateLabel: '14 de setembro de 2026',
+    articles: [],
+    page,
+    pageCount: 4,
   }),
 }))
 
@@ -67,10 +65,24 @@ describe('titulo da aba sem a marca duplicada', () => {
 
   it('(3) Autor', async () => {
     const { generateMetadata } = await import('../autores/[slug]/page')
-    const meta = await generateMetadata({ params: Promise.resolve({ slug: 'pablo-gameleira' }) })
+    const meta = await generateMetadata({
+      params: Promise.resolve({ slug: 'pablo-gameleira' }),
+      searchParams: Promise.resolve({}),
+    })
     const aba = tituloDaAba(meta.title)
     expect(aba).toBe('Pablo Gameleira: matérias na Cinerie')
     expect(contaMarca(aba)).toBe(1)
+  })
+
+  it('(3b) Autor, pagina numerada: titulo proprio, fora do indice e canonical na pagina do autor', async () => {
+    const { generateMetadata } = await import('../autores/[slug]/page')
+    const meta = await generateMetadata({
+      params: Promise.resolve({ slug: 'pablo-gameleira' }),
+      searchParams: Promise.resolve({ pagina: '2' }),
+    })
+    expect(tituloDaAba(meta.title)).toBe('Pablo Gameleira: matérias na Cinerie, página 2')
+    expect(meta.robots).toEqual({ index: false, follow: true })
+    expect(String(meta.alternates?.canonical)).toMatch(/\/pt\/autores\/pablo-gameleira\/$/)
   })
 
   it('(4) CONTROLE: com o titulo em string, o template duplicaria a marca', () => {

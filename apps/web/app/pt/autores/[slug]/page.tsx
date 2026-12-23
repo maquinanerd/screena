@@ -1,19 +1,22 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
+import { Fragment } from 'react'
 
 import { buildMetaDescription, profilePersonId, serializeJsonLd, websiteId } from '@screena/seo'
 
 import { InstitutionalPage } from '../../../_components/institutional-page'
 import {
+  authorPageHref,
+  authorPageNumbers,
   describeAuthorProfile,
-  findAuthorProfile,
+  parseAuthorPage,
   type AuthorProfileView,
 } from '../../../../src/lib/author-presenter'
 import { trailBreadcrumbJsonLd, type TrailStep } from '../../../../src/lib/institutional-trail'
 import { AUTHORS_INDEX_PATH } from '../../../../src/lib/routes'
 import { SITE_URL, canonicalPublicUrl, publicRobots } from '../../../../src/lib/site'
 import { socialMetadata } from '../../../../src/lib/social-metadata'
-import { getAuthorDirectoryData } from '../../../../src/server/news-pages'
+import { getAuthorProfile } from '../../../../src/server/news-pages'
 import '../../../_components/legal.css'
 
 /**
@@ -26,31 +29,34 @@ import '../../../_components/legal.css'
  * O `Person` do JSON-LD usa o MESMO `@id` que o `author` de cada matéria
  * (`profilePersonId`): é assim que o buscador liga a assinatura a esta página.
  *
- * Slug que não corresponde a um autor com matéria no ar dá 404. `force-dynamic`
- * pelo motivo de `/pt/autores/`: despublicação de emergência.
+ * Slug que não corresponde a um autor com matéria no ar dá 404, e página acima da
+ * última também. `force-dynamic` pelo motivo de `/pt/autores/`: despublicação de
+ * emergência.
+ *
+ * Cem matérias por página (`?pagina=2` em diante). As numeradas são caminho para as
+ * matérias antigas, não resultado de busca: `noindex, follow`, canonical na página do
+ * autor sem o parâmetro (a regra de `/pt/explorar/?q=`) e fora do sitemap.
  */
 export const dynamic = 'force-dynamic'
 
-interface AuthorParams {
-  slug: string
+interface AuthorPageProps {
+  params: Promise<{ slug: string }>
+  searchParams: Promise<{ pagina?: string | string[] }>
 }
 
-async function loadAuthor(slug: string): Promise<AuthorProfileView | null> {
-  const { authors } = await getAuthorDirectoryData()
-  return findAuthorProfile(authors, slug)
+async function loadAuthor({ params, searchParams }: AuthorPageProps): Promise<AuthorProfileView | null> {
+  const [{ slug }, { pagina }] = await Promise.all([params, searchParams])
+  const page = parseAuthorPage(pagina)
+  return page === null ? null : getAuthorProfile(slug, page)
 }
 
 function metaTitleOf(author: AuthorProfileView): string {
-  return `${author.name}: matérias na Cinerie`
+  const title = `${author.name}: matérias na Cinerie`
+  return author.page === 1 ? title : `${title}, página ${author.page}`
 }
 
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<AuthorParams>
-}): Promise<Metadata> {
-  const { slug } = await params
-  const author = await loadAuthor(slug)
+export async function generateMetadata(props: AuthorPageProps): Promise<Metadata> {
+  const author = await loadAuthor(props)
   if (author === null) {
     return { title: 'Autor não encontrado', robots: { index: false, follow: false } }
   }
@@ -63,15 +69,14 @@ export async function generateMetadata({
     // template do layout (`%s | Cinerie`) a aba saía "… na Cinerie | Cinerie".
     title: { absolute: title },
     description,
-    robots: publicRobots(true),
+    robots: author.page === 1 ? publicRobots(true) : { index: false, follow: true },
     alternates: { canonical: canonicalUrl },
     ...socialMetadata({ type: 'profile', title, description, canonicalUrl }),
   }
 }
 
-export default async function AuthorPage({ params }: { params: Promise<AuthorParams> }) {
-  const { slug } = await params
-  const author = await loadAuthor(slug)
+export default async function AuthorPage(props: AuthorPageProps) {
+  const author = await loadAuthor(props)
   if (author === null) notFound()
 
   const canonicalUrl = canonicalPublicUrl(author.href)
@@ -115,6 +120,23 @@ export default async function AuthorPage({ params }: { params: Promise<AuthorPar
             </li>
           ))}
         </ul>
+        {author.pageCount > 1 ? (
+          <nav aria-label="Páginas de matérias">
+            <p>
+              Página {author.page} de {author.pageCount}
+              {authorPageNumbers(author.page, author.pageCount).map((page) => (
+                <Fragment key={page}>
+                  {' · '}
+                  {page === author.page ? (
+                    <span aria-current="page">{page}</span>
+                  ) : (
+                    <a href={authorPageHref(author.href, page)}>{page}</a>
+                  )}
+                </Fragment>
+              ))}
+            </p>
+          </nav>
+        ) : null}
       </InstitutionalPage>
 
       <script

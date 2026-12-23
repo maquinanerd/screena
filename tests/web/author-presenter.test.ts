@@ -10,36 +10,31 @@ import { describe, expect, it } from 'vitest'
 
 import {
   articleCountLabel,
+  AUTHOR_PAGE_SIZE,
   authorHrefOf,
+  authorPageCount,
+  authorPageHref,
+  authorPageNumbers,
   authorSlug,
-  buildAuthorDirectory,
+  authorSpellings,
   buildAuthorSummaries,
   describeAuthorProfile,
-  findAuthorProfile,
-  type AuthorProfileView,
+  parseAuthorPage,
+  type AuthorSignatureRow,
+  type AuthorSummaryView,
 } from '../../apps/web/src/lib/author-presenter'
-import type { NewsCardView } from '../../apps/web/src/lib/news-presenter'
 
-function card(overrides: Partial<NewsCardView> = {}): NewsCardView {
-  return {
-    slug: 'materia',
-    title: 'Matéria',
-    href: '/pt/noticias/materia/',
-    category: null,
-    dateIso: '2026-09-01T12:00:00.000Z',
-    dateLabel: '1 de setembro de 2026',
-    author: 'Pablo Gameleira',
-    deck: null,
-    readTimeLabel: null,
-    image: null,
-    linkedEntityTypes: [],
-    ...overrides,
-  }
+function assinatura(
+  name: string,
+  articleCount: number,
+  latestDateIso: string | null = '2026-09-01T12:00:00.000Z',
+): AuthorSignatureRow {
+  return { name, articleCount, latestDateIso }
 }
 
-function first(directory: readonly AuthorProfileView[]): AuthorProfileView {
-  const [author] = directory
-  if (author === undefined) throw new Error('diretorio vazio: o teste esperava um autor')
+function unico(rows: readonly AuthorSignatureRow[]): AuthorSummaryView {
+  const [author, ...resto] = buildAuthorSummaries(rows)
+  if (author === undefined || resto.length > 0) throw new Error('o teste esperava um autor so')
   return author
 }
 
@@ -61,94 +56,105 @@ describe('authorSlug', () => {
 })
 
 describe('buildAuthorSummaries', () => {
-  it('o MESMO resumo que o diretorio completo daria, a partir das contagens do banco', () => {
-    const cards = [
-      card({ slug: 'm3', author: 'ana  souza', dateIso: '2026-09-03T12:00:00.000Z', dateLabel: '3 de setembro de 2026' }),
-      card({ slug: 'm2', author: 'Pablo Gameleira', dateIso: '2026-09-02T12:00:00.000Z', dateLabel: '2 de setembro de 2026' }),
-      card({ slug: 'm1', author: 'Ana Souza', dateIso: '2026-09-01T12:00:00.000Z', dateLabel: '1 de setembro de 2026' }),
-    ]
-    const semMaterias = buildAuthorDirectory(cards).map(({ articles: _articles, ...resumo }) => resumo)
-    const doBanco = buildAuthorSummaries([
-      { name: 'Ana Souza', articleCount: 1, latestDateIso: '2026-09-01T12:00:00.000Z' },
-      { name: 'Pablo Gameleira', articleCount: 1, latestDateIso: '2026-09-02T12:00:00.000Z' },
-      { name: 'ana  souza', articleCount: 1, latestDateIso: '2026-09-03T12:00:00.000Z' },
-      // Assinatura que nao rende slug nao tem pagina, nem aqui nem la.
-      { name: ' — ', articleCount: 5, latestDateIso: '2026-09-09T12:00:00.000Z' },
+  it('um autor por slug, com a soma das grafias e a grafia da materia mais recente', () => {
+    const autores = buildAuthorSummaries([
+      assinatura('Ana Souza', 1, '2026-09-01T12:00:00.000Z'),
+      assinatura('Pablo Gameleira', 1, '2026-09-02T12:00:00.000Z'),
+      assinatura('ana  souza', 1, '2026-09-03T12:00:00.000Z'),
     ])
-    expect(doBanco).toEqual(semMaterias)
-    expect(doBanco.map((autor) => [autor.slug, autor.articleCount])).toEqual([
-      ['ana-souza', 2],
-      ['pablo-gameleira', 1],
+    expect(autores).toEqual([
+      {
+        slug: 'ana-souza',
+        name: 'ana  souza',
+        href: '/pt/autores/ana-souza/',
+        articleCount: 2,
+        latestDateIso: '2026-09-03T12:00:00.000Z',
+        latestDateLabel: '3 de setembro de 2026',
+      },
+      {
+        slug: 'pablo-gameleira',
+        name: 'Pablo Gameleira',
+        href: '/pt/autores/pablo-gameleira/',
+        articleCount: 1,
+        latestDateIso: '2026-09-02T12:00:00.000Z',
+        latestDateLabel: '2 de setembro de 2026',
+      },
     ])
+  })
+
+  it('assinatura que nao rende slug nao cria autor', () => {
+    expect(buildAuthorSummaries([assinatura(' — ', 5)])).toEqual([])
   })
 })
 
-describe('buildAuthorDirectory', () => {
-  it('uma pagina por slug, com a contagem e a grafia da materia mais recente', () => {
-    const directory = buildAuthorDirectory([
-      card({
-        slug: 'c',
-        href: '/pt/noticias/c/',
-        dateIso: '2026-09-03T12:00:00.000Z',
-        dateLabel: '3 de setembro de 2026',
-      }),
-      card({
-        slug: 'b',
-        href: '/pt/noticias/b/',
-        dateIso: '2026-09-02T12:00:00.000Z',
-        dateLabel: '2 de setembro de 2026',
-        author: 'pablo  gameleira',
-      }),
-      card({ slug: 'a', href: '/pt/noticias/a/', author: 'Redação Cinerie' }),
-    ])
+describe('authorSpellings', () => {
+  const linhas = [assinatura('Ana Souza', 1), assinatura('ana  souza', 1), assinatura('Beatriz', 1)]
 
-    expect(directory.map((author) => author.slug)).toEqual(['pablo-gameleira', 'redacao-cinerie'])
-    const pablo = first(directory)
-    expect(pablo.name).toBe('Pablo Gameleira')
-    expect(pablo.href).toBe('/pt/autores/pablo-gameleira/')
-    expect(pablo.articleCount).toBe(2)
-    expect(pablo.latestDateIso).toBe('2026-09-03T12:00:00.000Z')
-    expect(pablo.latestDateLabel).toBe('3 de setembro de 2026')
-    expect(pablo.articles.map((article) => article.slug)).toEqual(['c', 'b'])
+  it('todas as grafias do banco que dao o slug, exatas: e por elas que a consulta filtra', () => {
+    expect(authorSpellings(linhas, 'ana-souza')).toEqual(['Ana Souza', 'ana  souza'])
   })
 
-  it('materia sem assinatura (ou com assinatura sem slug) nao cria autor', () => {
-    expect(buildAuthorDirectory([card({ author: null }), card({ author: '—' })])).toEqual([])
-  })
-
-  it('os autores saem pela materia mais recente de cada um', () => {
-    const directory = buildAuthorDirectory([
-      card({ slug: 'x', dateIso: '2026-09-05T00:00:00.000Z', author: 'Beatriz' }),
-      card({ slug: 'y', dateIso: '2026-09-01T00:00:00.000Z', author: 'Ana' }),
-    ])
-    expect(directory.map((author) => author.name)).toEqual(['Beatriz', 'Ana'])
-  })
-})
-
-describe('findAuthorProfile', () => {
   it('so o slug canonico casa', () => {
-    const directory = buildAuthorDirectory([card()])
-    expect(findAuthorProfile(directory, 'pablo-gameleira')?.name).toBe('Pablo Gameleira')
-    expect(findAuthorProfile(directory, 'Pablo-Gameleira')).toBeNull()
-    expect(findAuthorProfile(directory, 'outro-autor')).toBeNull()
+    expect(authorSpellings(linhas, 'Ana-Souza')).toEqual([])
+    expect(authorSpellings(linhas, 'outro-autor')).toEqual([])
+  })
+})
+
+describe('paginas de um autor', () => {
+  it('100 por pagina; a ultima fica com o resto', () => {
+    expect(AUTHOR_PAGE_SIZE).toBe(100)
+    expect(authorPageCount(1)).toBe(1)
+    expect(authorPageCount(100)).toBe(1)
+    expect(authorPageCount(101)).toBe(2)
+    expect(authorPageCount(9_300)).toBe(93)
+  })
+
+  it('sem parametro e a primeira; o que nao e numero de pagina nao vira pagina', () => {
+    expect(parseAuthorPage(undefined)).toBe(1)
+    expect(parseAuthorPage('2')).toBe(2)
+    for (const invalido of ['0', '-1', '01', '1.5', 'abc', '', ['2', '3']]) {
+      expect(parseAuthorPage(invalido), String(invalido)).toBeNull()
+    }
+  })
+
+  it('a primeira e a propria pagina do autor, sem numero', () => {
+    expect(authorPageHref('/pt/autores/ana-souza/', 1)).toBe('/pt/autores/ana-souza/')
+    expect(authorPageHref('/pt/autores/ana-souza/', 7)).toBe('/pt/autores/ana-souza/?pagina=7')
+  })
+
+  it('oferece a primeira, a ultima, as vizinhas e as dezenas', () => {
+    expect(authorPageNumbers(1, 1)).toEqual([1])
+    expect(authorPageNumbers(1, 3)).toEqual([1, 2, 3])
+    expect(authorPageNumbers(25, 42)).toEqual([1, 10, 20, 24, 25, 26, 30, 40, 42])
+  })
+
+  it('TODA pagina e alcancavel a partir da primeira, em poucos cliques', () => {
+    const total = 93
+    const distancia = new Map([[1, 0]])
+    const fila = [1]
+    for (let atual = fila.shift(); atual !== undefined; atual = fila.shift()) {
+      for (const proxima of authorPageNumbers(atual, total)) {
+        if (distancia.has(proxima)) continue
+        distancia.set(proxima, (distancia.get(atual) ?? 0) + 1)
+        fila.push(proxima)
+      }
+    }
+    expect(distancia.size).toBe(total)
+    expect(Math.max(...distancia.values())).toBeLessThanOrEqual(7)
   })
 })
 
 describe('textos da pagina de autor', () => {
   it('so fatos que a pagina mostra: quantas materias e a data da mais recente', () => {
-    expect(describeAuthorProfile(first(buildAuthorDirectory([card()])))).toBe(
+    expect(describeAuthorProfile(unico([assinatura('Pablo Gameleira', 1)]))).toBe(
       'Pablo Gameleira assina 1 matéria publicada na Cinerie; a mais recente em 1 de setembro de 2026.',
     )
-    expect(
-      describeAuthorProfile(
-        first(buildAuthorDirectory([card({ slug: 'b' }), card({ slug: 'a', dateIso: null, dateLabel: null })])),
-      ),
-    ).toBe(
+    expect(describeAuthorProfile(unico([assinatura('Pablo Gameleira', 2)]))).toBe(
       'Pablo Gameleira assina 2 matérias publicadas na Cinerie; a mais recente em 1 de setembro de 2026.',
     )
-    expect(
-      describeAuthorProfile(first(buildAuthorDirectory([card({ dateIso: null, dateLabel: null })]))),
-    ).toBe('Pablo Gameleira assina 1 matéria publicada na Cinerie.')
+    expect(describeAuthorProfile(unico([assinatura('Pablo Gameleira', 1, null)]))).toBe(
+      'Pablo Gameleira assina 1 matéria publicada na Cinerie.',
+    )
   })
 
   it('contagem no singular e no plural', () => {
