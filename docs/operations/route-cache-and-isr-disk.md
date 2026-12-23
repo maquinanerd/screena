@@ -124,7 +124,8 @@ a recarga roda em segundo plano depois que a visita ja foi respondida:
 - Um erro na recarga mantem o resultado anterior, com uma linha `[surface-cache]` no
   log. Sem resultado anterior, o erro sobe como antes.
 - A memoria e do PROCESSO: zera no deploy, e cada replica tem a sua. A primeira visita
-  a cada superficie depois do deploy paga a carga inteira.
+  a cada superficie depois do deploy paga a carga inteira, menos nas que o aquecimento
+  da subida ja preencheu (secao 3.2).
 - **Desligar:** `CINERIE_SURFACE_CACHE=off` no ambiente do `screen-app` (runtime,
   nunca build-arg) e reiniciar. Os validadores que mudam o banco entre duas visitas
   usam a mesma chave.
@@ -136,6 +137,49 @@ A listagem de noticias ficou barata por outro caminho: o banco escolhe as mais
 recentes e conta o total. Ate 14/12/2026 ela carregava as 8.441 materias no ar para
 mostrar 24, em quatro paginas. O validador nao via, porque nao semeava materia
 nenhuma; agora semeia 4.000, o dobro do teto de linhas.
+
+### 3.2 As contagens do sitemap e o aquecimento da subida (23/12/2026)
+
+Medido em 23/12/2026: `/sitemap.xml` nao respondeu em 100 s, tres vezes seguidas; a
+borda desiste em 100 s e devolve 524, que ela nao guarda. `/pt/pessoas/` levou 38 s na
+primeira visita e menos de 2 s nas seguintes.
+
+| peca | o que faz |
+| --- | --- |
+| memoria das contagens (`sitemap-counts-guard.ts`) | vale 30 min; ate 2 h (filmes, series, noticias) ou 24 h (pessoas, temporadas, episodios) responde na hora e recarrega atras |
+| prazo de 20 s | vale para todas as contagens do index JUNTAS, e nao mais por tipo; no arquivo estatico, tambem para as listagens |
+| teto no banco | contagem: 10 min; pagina de um arquivo: 90 s. O PostgreSQL cancela sozinho, mesmo se o processo morreu num deploy |
+| duas filas | pessoas, temporadas e episodios contam uma de cada vez, sem segurar filmes, series e noticias |
+| cortes de pagina | cada arquivo vai do ultimo id do anterior ate o seu proprio corte, sem `OFFSET` |
+| aquecimento (`sitemap-warmup.ts`) | 15 s depois da subida, preenche os hubs do arquivo estatico e depois as contagens |
+
+- **O que fica guardado e a CONTAGEM**, nunca as URLs. Cada arquivo le o banco a cada
+  pedido: ficha que saiu do indice ou materia despublicada some na leitura seguinte.
+- **Falha nao vira ausencia.** Banco fora, ou contagem ainda em andamento sem uma
+  anterior: `503` com `Retry-After: 300` e `no-store`. Antes, um arquivo respondia
+  `404` e o index respondia `200` com lista vazia, e os dois dizem ao Google que os
+  enderecos sumiram. `404` ficou so para arquivo que nao existe.
+- **Um tipo que falha** sai do index sozinho, e essa resposta nao fica na borda.
+  Se a falha veio depois do prazo, ela e lembrada por 10 min: o tipo segue fora, os
+  outros seguem no ar, e ninguem dispara outra contagem condenada nesse intervalo.
+- **Ficha que entra no indice entre a contagem e a leitura** cabe no arquivo dela: ha
+  folga ate os 50.000 enderecos do protocolo. Um arquivo pode, por meia hora, ter
+  pouco mais de 10.000.
+- **Depois de `index-decisions --apply`**, o `/sitemap.xml` pode levar ate meia hora
+  (mais os 15 min da borda) para mostrar os numeros novos. Para ver na hora, reinicie
+  o `screen-app`: a memoria zera e o aquecimento conta de novo.
+- **Desligar:** `CINERIE_SITEMAP_WARMUP=off` desliga so o aquecimento;
+  `CINERIE_SURFACE_CACHE=off` desliga as duas memorias. Runtime, nunca build-arg.
+- **Ver se funcionou:** depois do deploy, `/sitemap.xml` responde `503` enquanto a
+  primeira contagem roda e `200` em menos de 1 s depois dela.
+
+### 3.3 O desvio entre filme e serie
+
+A ficha pedida na vertical errada (`/pt/filmes/<slug-de-serie>/`) responde 308 para a
+certa, se o slug existir so la. Essa resposta segue o cache da ficha: 5 min no
+servidor. Se depois nascer uma obra com aquele slug na vertical pedida, a rota se
+corrige sozinha; o navegador de quem ja passou por ali guarda o desvio por ate 4 h
+(`max-age` que a Cloudflare poe).
 
 > **Para o dono:** dar cache de rota a esses seis caminhos exige um build com
 > banco alcancavel, ou um passo de prerender pos-deploy. E decisao de DEPLOY,
@@ -218,7 +262,10 @@ mais lento que uma hora), mas nao e invisivel.
   seguinte. Cache ali seguraria uma materia retratada no ar.
 - **`/pt/explorar/`.** A resposta depende de `?q=`.
 - **`/sitemap.xml`, `/sitemaps/[shard]`, `/news-sitemap.xml`, `/robots.txt`.**
-  Fora de escopo por decisao (#241 e #242 acabaram de subir sobre elas).
+  Fora de escopo por decisao (#241 e #242 acabaram de subir sobre elas). A memoria
+  das contagens (secao 3.2) nao e cache de rota: as URLs sao lidas a cada pedido.
+- **`/pt/autores/` e `/pt/autores/{slug}/`.** Mesma razao das noticias. A pagina do
+  autor ficou barata por outro caminho: o banco escolhe cem materias por pagina.
 
 Hoje **nao existe** rota publica personalizada no servidor: nenhum arquivo de
 `apps/web` importa `next/headers`, entao nenhum server component consegue ler

@@ -614,8 +614,8 @@ export function buildNewsCard(
 /**
  * TODAS as materias publicaveis, ordenadas por data desc (depois titulo).
  *
- * A listagem mostra as primeiras `NEWS_INDEX_LIMIT`; as paginas de autor precisam
- * de todas. Uma funcao so para as duas, para que "publicavel" e "ordem" nunca
+ * A listagem mostra as primeiras `NEWS_INDEX_LIMIT`; a pagina de autor, as cem que
+ * o banco escolheu para aquela pagina. Uma funcao so para as duas, para que "publicavel" e "ordem" nunca
  * signifiquem coisas diferentes numa e noutra.
  */
 export function buildPublishableNewsCards(

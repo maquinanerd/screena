@@ -45,6 +45,7 @@ import type { SeriesSeasonView } from '../../../../src/lib/series-presenter'
 import { NEWS_INDEX_PATH, SITE_URL, gatePublicRobots, seasonPath } from '../../../../src/lib/site'
 import { socialArt, socialMetadata } from '../../../../src/lib/social-metadata'
 import { getSeriesPageData } from '../../../../src/server/series-page'
+import { otherVerticalPath } from '../../../../src/server/other-vertical'
 import { buildMediaBand } from '../../../../src/lib/media-band-presenter'
 import { imagesGalleryPath, videosGalleryPath } from '../../../../src/lib/routes'
 import '../../../_components/detail-hero.css'
@@ -263,6 +264,9 @@ export default async function SeriesPage({
   const [{ slug }, query] = await Promise.all([params, searchParams])
   const requestedSeasonNumber = seasonNumberFromQuery(query.temporada)
   const data = await getSeriesPageData(slug, requestedSeasonNumber)
+  // Série pedida como filme, ou o contrário: a ficha existe, no outro endereço.
+  const elsewhere = data === null ? await otherVerticalPath('tv', slug) : null
+  if (elsewhere !== null) permanentRedirect(elsewhere)
   if (data === null) notFound()
 
   const redirectPath = canonicalRedirectPath(SERIES_INDEX_PATH, slug, data.canonicalSlug)

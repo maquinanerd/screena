@@ -4,6 +4,7 @@ import { serializeJsonLd, websiteId } from '@screena/seo'
 
 import { EmptyState } from '../../_components/ds'
 import { newsCategoryLabel, type NewsCardView } from '../../../src/lib/news-presenter'
+import { AUTHORS_INDEX_PATH } from '../../../src/lib/routes'
 import { HOME_PATH, SITE_URL, publicRobots } from '../../../src/lib/site'
 import { socialMetadata } from '../../../src/lib/social-metadata'
 import { getNewsIndexData } from '../../../src/server/news-pages'
@@ -243,7 +244,8 @@ export default async function NewsIndexPage() {
 
         {view.hasMore ? (
           <p className="muted" style={{ marginTop: 20 }}>
-            Mostrando {orderedCards.length} de {view.totalCount} notícias.
+            Mostrando {orderedCards.length} de {view.totalCount} notícias. As demais estão na{' '}
+            <a href={AUTHORS_INDEX_PATH}>página de cada autor</a>.
           </p>
         ) : null}
       </div>

@@ -16,8 +16,14 @@
  *
  * As materias sao as MESMAS da listagem (`buildPublishableNewsCards`): o mesmo
  * gate de publicacao, licenca e atribuicao. Um autor so tem pagina enquanto
- * tiver ao menos uma materia no ar — e toda materia no ar esta na pagina do seu
- * autor, entao o link da assinatura nunca leva a 404.
+ * tiver ao menos uma materia no ar — e toda materia no ar esta numa das paginas do
+ * seu autor, entao o link da assinatura nunca leva a 404.
+ *
+ * EM PAGINAS DE {@link AUTHOR_PAGE_SIZE} (23/12/2026). Ate entao uma pagina so
+ * listava tudo: com 9.300 materias da mesma assinatura eram 5,6 MB de HTML e 12,9 s
+ * de espera, e o Google rastreou e nao indexou. As paginas numeradas
+ * (`?pagina=2`) existem para se chegar as materias antigas: saem `noindex, follow`
+ * e fora do sitemap; a do autor, sem numero, e a unica que indexa.
  *
  * ============================================================================
  * O SLUG
@@ -30,7 +36,7 @@
  */
 
 import { formatNewsDate, type NewsCardView } from "./news-presenter";
-import { authorPath } from "./routes";
+import { authorPath, parseRouteNumber } from "./routes";
 
 /** Marcas combinantes, escritas ESCAPADAS (mesma decisao de `group-label-rule.ts`). */
 const COMBINING_MARKS = /[̀-ͯ]/gu;
@@ -65,46 +71,19 @@ export interface AuthorSummaryView {
   readonly latestDateLabel: string | null;
 }
 
-/** A pagina de um autor: o resumo e as materias dele. */
+/** Quantas materias cada pagina de um autor lista. */
+export const AUTHOR_PAGE_SIZE = 100;
+
+/** O parametro da pagina numerada: `/pt/autores/{slug}/?pagina=2`. */
+export const AUTHOR_PAGE_PARAM = "pagina";
+
+/** Uma pagina de um autor: o resumo dele e as materias daquela pagina. */
 export interface AuthorProfileView extends AuthorSummaryView {
-  /** Da mais recente para a mais antiga — a ordem em que as materias chegam. */
+  /** Da mais recente para a mais antiga. */
   readonly articles: readonly NewsCardView[];
-}
-
-/**
- * Agrupa as materias publicaveis por assinatura.
- *
- * `cards` chega ordenado (data desc, depois titulo) por
- * `buildPublishableNewsCards`, e cada autor herda essa ordem. Os autores saem pela
- * materia mais recente, e o empate pelo nome — comparacao de codigo, nao
- * `localeCompare`: este modulo e puro e deterministico, e ICU varia de runtime.
- */
-export function buildAuthorDirectory(cards: readonly NewsCardView[]): AuthorProfileView[] {
-  const groups = new Map<string, { name: string; articles: NewsCardView[] }>();
-  for (const card of cards) {
-    if (card.author === null) continue;
-    const slug = authorSlug(card.author);
-    if (slug === null) continue;
-    const group = groups.get(slug);
-    if (group === undefined) groups.set(slug, { name: card.author, articles: [card] });
-    else group.articles.push(card);
-  }
-
-  const directory: AuthorProfileView[] = [];
-  for (const [slug, group] of groups) {
-    const latest = group.articles.find((article) => article.dateIso !== null) ?? null;
-    directory.push({
-      slug,
-      name: group.name,
-      href: authorPath(slug),
-      articleCount: group.articles.length,
-      latestDateIso: latest?.dateIso ?? null,
-      latestDateLabel: latest?.dateLabel ?? null,
-      articles: group.articles,
-    });
-  }
-
-  return directory.sort(byLatestThenName);
+  /** A pagina mostrada, a partir de 1, e quantas ha. */
+  readonly page: number;
+  readonly pageCount: number;
 }
 
 /** Pela materia mais recente; empate, pelo nome. */
@@ -124,9 +103,11 @@ export interface AuthorSignatureRow {
 }
 
 /**
- * O resumo dos autores a partir das assinaturas JA contadas pelo banco. O mesmo
- * resultado de `buildAuthorDirectory` sem as materias: grafias que dao o mesmo
- * slug viram um autor so, com o nome da grafia mais recente.
+ * O resumo dos autores a partir das assinaturas JA contadas pelo banco: grafias que
+ * dao o mesmo slug viram um autor so, com o nome da grafia mais recente. Assinatura
+ * que nao rende slug nao cria autor. Saem pela materia mais recente, e o empate pelo
+ * nome — comparacao de codigo, nao `localeCompare`: este modulo e puro e
+ * deterministico, e ICU varia de runtime.
  */
 export function buildAuthorSummaries(rows: readonly AuthorSignatureRow[]): AuthorSummaryView[] {
   const bySlug = new Map<string, AuthorSignatureRow>();
@@ -158,12 +139,39 @@ export function buildAuthorSummaries(rows: readonly AuthorSignatureRow[]): Autho
     .sort(byLatestThenName);
 }
 
-/** A pagina de UM autor, pelo slug da URL. So o slug canonico casa. */
-export function findAuthorProfile(
-  directory: readonly AuthorProfileView[],
-  slug: string,
-): AuthorProfileView | null {
-  return directory.find((author) => author.slug === slug) ?? null;
+/**
+ * As grafias EXATAS do banco que dao este slug ("Ana Souza", "ana  souza"). E por
+ * elas que a consulta acha as materias do autor. So o slug canonico casa.
+ */
+export function authorSpellings(rows: readonly AuthorSignatureRow[], slug: string): string[] {
+  return rows.filter((row) => authorSlug(row.name) === slug).map((row) => row.name);
+}
+
+/** Quantas paginas um autor com `articleCount` materias tem. */
+export function authorPageCount(articleCount: number): number {
+  return Math.max(1, Math.ceil(articleCount / AUTHOR_PAGE_SIZE));
+}
+
+/** O numero da pagina pedida: ausente e a primeira; `null` quando nao e um numero de pagina. */
+export function parseAuthorPage(raw: string | readonly string[] | undefined): number | null {
+  if (raw === undefined) return 1;
+  return typeof raw === "string" ? parseRouteNumber(raw) : null;
+}
+
+/** O endereco de uma pagina do autor. A primeira e a propria pagina, sem numero. */
+export function authorPageHref(href: string, page: number): string {
+  return page <= 1 ? href : `${href}?${AUTHOR_PAGE_PARAM}=${page}`;
+}
+
+/**
+ * As paginas que a navegacao oferece: a primeira, a ultima, as vizinhas e as
+ * dezenas. Com 94 paginas, "anterior" e "proxima" sozinhas poriam a materia mais
+ * antiga a 93 cliques; com as dezenas, sao no maximo sete.
+ */
+export function authorPageNumbers(page: number, pageCount: number): number[] {
+  const pages = new Set([1, page - 1, page, page + 1, pageCount]);
+  for (let ten = 10; ten < pageCount; ten += 10) pages.add(ten);
+  return [...pages].filter((n) => n >= 1 && n <= pageCount).sort((a, b) => a - b);
 }
 
 /** "1 matéria" / "3 matérias". */
@@ -175,7 +183,7 @@ export function articleCountLabel(count: number): string {
  * A frase de abertura da pagina de autor, que tambem e a base da meta description.
  * So fatos que a pagina mostra: quantas materias e a data da mais recente.
  */
-export function describeAuthorProfile(author: AuthorProfileView): string {
+export function describeAuthorProfile(author: AuthorSummaryView): string {
   const count =
     author.articleCount === 1 ? "1 matéria publicada" : `${author.articleCount} matérias publicadas`;
   const latest =

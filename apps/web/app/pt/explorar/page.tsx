@@ -60,7 +60,7 @@ const TITLE = 'Explorar'
 // "Explorar" (ver a nota gemea em /pt/filmes/).
 const META_TITLE = 'Explorar: estreias, em alta e populares'
 const DESCRIPTION =
-  'Explore estreias, títulos em alta e populares da Cinerie, e continue de onde você parou.'
+  'Explore filmes e séries na Cinerie: estreias, títulos em alta e os mais populares, com sinopse em português, elenco e trailer.'
 /**
  * Rótulo pt-BR de cada tipo de "mais aguardado". Fica aqui, em singular, porque
  * o filtro de `/pt/em-breve/` usa o plural ("Filmes", "Séries") e um card não

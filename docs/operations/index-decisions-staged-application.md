@@ -167,6 +167,9 @@ Nao ha metrica automatica; observe explicitamente:
 3. **O sitemap.** `GET /sitemap.xml`. O gate de filme agora esta ARMADO
    (cobertura ≫ 1000): o shard de filmes deve cair de 34.799 para ~o numero de
    `index` do passo 2. Series, imagens e videos **nao podem** ter mudado.
+   Desde 23/12/2026 as contagens ficam na memoria do servidor: o `/sitemap.xml` pode
+   responder `503` por alguns minutos quando o gate arma, ou mostrar o numero anterior
+   por ate meia hora. Reiniciar o `screen-app` conta de novo na hora.
 4. **A janela.** Deixe passar pelo menos um ciclo de recrawl antes do proximo
    tipo. O efeito no indice do Google nao aparece em minutos, e aplicar o
    segundo tipo antes de ver o primeiro anula a razao de ter feito em etapas.

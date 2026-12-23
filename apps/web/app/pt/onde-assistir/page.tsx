@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 
-import { serializeJsonLd } from '@screena/seo'
+import { serializeJsonLd, websiteId } from '@screena/seo'
 
 import { EmptyState } from '../../_components/ds'
 import { SectionBoundary } from '../../_components/section-boundary'
@@ -134,6 +134,15 @@ export default async function WatchBrowsePage() {
       { '@type': 'ListItem', position: 2, name: TITLE, item: canonicalUrl },
     ],
   }
+  const collectionJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: TITLE,
+    url: canonicalUrl,
+    description: DESCRIPTION,
+    inLanguage: 'pt-BR',
+    isPartOf: { '@id': websiteId(SITE_URL) },
+  }
 
   return (
     <main data-vertical="watch">
@@ -254,6 +263,10 @@ export default async function WatchBrowsePage() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(collectionJsonLd) }}
       />
     </main>
   )

@@ -51,7 +51,8 @@ heuristica local.
   `MAX(updated_at)`) por (idioma, tipo) e derivando o numero de shards por
   `ceil(total / limit)`. NAO busca URLs.
 - `/sitemaps/{id}.xml` serve UMA pagina de UM tipo, com `ORDER BY` deterministico
-  (chave primaria) + `LIMIT/OFFSET` no banco. Nao mistura tipos, nao monta todos
+  (chave primaria) e cortes de id apurados na contagem (`OFFSET` ate 23/12/2026;
+  hoje so em galerias, que estao fora do sitemap). Nao mistura tipos, nao monta todos
   os shards para devolver um, nao carrega o catalogo inteiro.
 - TODAS as exclusoes acontecem no WHERE (idioma nao publicado, sem slug
   canonico/sem titulo, decisao vigente `!= index`, noticia sem
@@ -60,7 +61,9 @@ heuristica local.
 - SQL sempre PARAMETRIZADO (`$queryRaw` tagged template); o id do shard e validado
   por regex estrita e NUNCA concatenado em SQL. Shard invalido/acima do total ->
   404. Rotas estaticas (lista fixa pequena) formam um shard proprio.
-- Fail-closed: erro de banco -> index vazio / shard 404. Serializacao XML pura
+- Fail-closed: erro de banco, ou contagem que ainda nao terminou -> `503` com
+  `Retry-After` e `no-store` (ate 23/12/2026: index vazio / shard 404, que dizem ao
+  buscador que os enderecos sumiram). `404` ficou so para shard que nao existe. Serializacao XML pura
   (`renderUrlset`/`renderSitemapIndex`). `planSitemapShards` permanece no pacote
   SEO apenas para colecoes pequenas/testes puros — NAO e o mecanismo de runtime.
   O antigo carregador em memoria `getAllSitemapUrls`/`getSitemapEntries` foi removido.
@@ -107,10 +110,10 @@ heuristica local.
 - **Perf redirect:** o middleware faz um subrequest ao route handler Node por
   request. Com Node middleware (Next 15.5) a leitura pode ocorrer direto no
   middleware, eliminando o subrequest — otimizacao futura.
-- **Escala sitemap:** a paginacao acontece NO PostgreSQL (contagem no index +
-  `LIMIT/OFFSET` por shard, exclusao no WHERE, `ORDER BY` deterministico). A unica
-  otimizacao futura possivel e trocar `OFFSET` por keyset pagination para
-  catalogos muito grandes — sem comprometer o requisito ja concluido.
+- **Escala sitemap:** a paginacao acontece NO PostgreSQL (contagem no index,
+  exclusao no WHERE, `ORDER BY` deterministico). Em 23/12/2026 o `OFFSET` deu lugar
+  aos cortes de id, e as contagens passaram a ter memoria, fila e teto de tempo: ver
+  [`route-cache-and-isr-disk.md`](../operations/route-cache-and-isr-disk.md), 3.2.
 - **Rotas temporada/episodio:** nao existem como rotas dedicadas (sao inline na
   serie). Sao escopo da **Fase 4** — o sitemap so emite tipos com URL indexavel
   real; season/episode entram quando a Fase 4 criar as rotas.

@@ -2,9 +2,12 @@
  * instrumentation.ts — Gancho de SUBIDA do servidor Next do `screen-app`.
  *
  * O Next chama `register()` uma vez por instancia de servidor, antes da primeira
- * requisicao. Aqui ele liga UMA coisa: o sinal de vida com a impressao digital do
- * codigo (`src/server/service-heartbeat.ts`), que o painel operacional usa para
- * dizer qual commit este container roda.
+ * requisicao. Aqui ele liga duas coisas:
+ *   - o sinal de vida com a impressao digital do codigo
+ *     (`src/server/service-heartbeat.ts`), que o painel operacional usa para dizer
+ *     qual commit este container roda;
+ *   - o aquecimento do sitemap (`src/server/seo/sitemap-warmup.ts`), que espera a
+ *     subida terminar e deixa prontas as contagens que a primeira visita pagaria.
  *
  * O `import()` dinamico DENTRO do `if` de `NEXT_RUNTIME` e o padrao documentado
  * do Next: no build do runtime edge o ramo inteiro some, e os modulos de Node
@@ -21,5 +24,7 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { startWebServiceHeartbeat } = await import("./src/server/service-heartbeat");
     startWebServiceHeartbeat();
+    const { scheduleSitemapWarmup } = await import("./src/server/seo/sitemap-warmup");
+    scheduleSitemapWarmup();
   }
 }

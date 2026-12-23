@@ -456,9 +456,11 @@ async function runChecks(prisma: PrismaLike, seams: Seams): Promise<void> {
   const throwing = { $queryRaw: () => { throw new Error("db down"); } };
   const shardFail = await seams.getSitemapShardXml("sitemap-pt-BR-movies-1.xml", { limit: LIMIT }, throwing);
   const idxFail = await seams.getSitemapIndexXml({ limit: LIMIT }, throwing);
-  record(26, "fail-closed: erro de banco -> shard null e index sem entradas",
-    shardFail === null && idxFail.xml.includes("<sitemapindex") && !idxFail.xml.includes("<sitemap>"),
-    `shard=${shardFail === null ? "null" : "obj"}`);
+  // `null` e "o arquivo nao existe" (404). Banco fora e outra coisa: 503.
+  record(26, "fail-closed: erro de banco -> shard e index indisponiveis (503), sem URL nenhuma",
+    shardFail !== null && shardFail.unavailable === true && !shardFail.xml.includes("<url>")
+      && idxFail.unavailable === true && idxFail.xml.includes("<sitemapindex") && !idxFail.xml.includes("<sitemap>"),
+    `shard=${shardFail === null ? "null" : String(shardFail.unavailable)} index=${String(idxFail.unavailable)}`);
 
   // Prova de LIMIT no banco: instrumenta o SQL de um shard de movies.
   // @prisma/client e resolvido a partir de @screena/db (dona da dependencia),

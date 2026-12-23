@@ -1,6 +1,6 @@
 /**
- * sitemap-counts-guard — as contagens do sitemap nao se empilham e, com um
- * resultado anterior, nao seguram a resposta alem do prazo.
+ * sitemap-counts-guard — as contagens do sitemap nao se empilham e nunca seguram a
+ * resposta alem do prazo.
  *
  * Medido em producao em 28/09/2026: a contagem de pessoas levava minutos, a borda
  * devolvia 524 (que nao guarda) e cada novo pedido disparava mais uma contagem —
@@ -10,7 +10,11 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createCountsGuard, SITEMAP_COUNTS_DEADLINE_MS } from "../sitemap-counts-guard";
+import {
+  createCountsGuard,
+  SITEMAP_COUNTS_DEADLINE_MS,
+  SitemapCountsPendingError,
+} from "../sitemap-counts-guard";
 
 /** Relogio manual: o teste decide quando o prazo vence. */
 function manualTimers() {
@@ -134,12 +138,10 @@ describe("sitemap-counts-guard", () => {
       ...timers,
     });
     await guard.get("pessoas", async () => -1);
-    // Sem anterior guardada: a proxima espera a propria contagem, sem prazo.
-    const slow = deferred<number>();
-    const resposta = guard.get("pessoas", () => slow.promise);
-    expect(timers.size()).toBe(0);
-    slow.resolve(5);
-    await expect(resposta).resolves.toBe(5);
+    // Sem anterior guardada: o prazo vence e nao ha com que responder.
+    const resposta = guard.get("pessoas", () => new Promise<number>(() => {}));
+    timers.fireAll();
+    await expect(resposta).rejects.toBeInstanceOf(SitemapCountsPendingError);
   });
 
   it("chaves diferentes (idioma, tipo, cobertura, chave de emergencia) nao se misturam", async () => {
@@ -155,10 +157,156 @@ describe("sitemap-counts-guard", () => {
     const guard = createCountsGuard<number>({ deadlineMs: 1_000, ...timers });
     await guard.get("pessoas", async () => 3);
     guard.reset();
+    const resposta = guard.get("pessoas", () => new Promise<number>(() => {}));
+    timers.fireAll();
+    await expect(resposta).rejects.toBeInstanceOf(SitemapCountsPendingError);
+  });
+
+  it("sem anterior e ATRASADA: avisa que esta em andamento, e a mesma contagem serve o pedido seguinte", async () => {
+    const timers = manualTimers();
+    const guard = createCountsGuard<number>({ deadlineMs: 1_000, ...timers });
     const slow = deferred<number>();
-    const resposta = guard.get("pessoas", () => slow.promise);
-    expect(timers.size()).toBe(0); // sem anterior, nao ha prazo a armar
-    slow.resolve(4);
-    await expect(resposta).resolves.toBe(4);
+    const load = vi.fn(() => slow.promise);
+    const primeira = guard.get("pessoas", load);
+    timers.fireAll();
+    await expect(primeira).rejects.toBeInstanceOf(SitemapCountsPendingError);
+
+    const segunda = guard.get("pessoas", load);
+    slow.resolve(12);
+    await expect(segunda).resolves.toBe(12);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(timers.size()).toBe(0);
+  });
+
+  it("janela: fresca nao toca no banco; vencida responde na hora e recarrega; velha demais espera", async () => {
+    let agora = 0;
+    let valor = 1;
+    const load = vi.fn(async () => valor);
+    const guard = createCountsGuard<number>({
+      deadlineMs: 1_000,
+      window: () => ({ freshMs: 100, staleMs: 1_000 }),
+      now: () => agora,
+      ...manualTimers(),
+    });
+    await expect(guard.get("pessoas", load)).resolves.toBe(1);
+    valor = 2;
+    agora = 99;
+    await expect(guard.get("pessoas", load)).resolves.toBe(1);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    agora = 500;
+    await expect(guard.get("pessoas", load)).resolves.toBe(1); // a anterior, sem esperar
+    expect(load).toHaveBeenCalledTimes(2);
+    await expect(guard.get("pessoas", load)).resolves.toBe(2); // a recarga ja chegou
+
+    valor = 3;
+    agora = 5_000;
+    await expect(guard.get("pessoas", load)).resolves.toBe(3);
+  });
+
+  it("recarga em segundo plano que FALHA mantem a anterior e avisa, sem rejeicao solta", async () => {
+    let agora = 0;
+    const onStale = vi.fn();
+    const guard = createCountsGuard<number>({
+      deadlineMs: 1_000,
+      window: () => ({ freshMs: 100, staleMs: 1_000 }),
+      now: () => agora,
+      onStale,
+      ...manualTimers(),
+    });
+    await guard.get("pessoas", async () => 8);
+    agora = 500;
+    const erro = new Error("banco fora");
+    await expect(guard.get("pessoas", () => Promise.reject(erro))).resolves.toBe(8);
+    await vi.waitFor(() =>
+      expect(onStale).toHaveBeenCalledWith({ key: "pessoas", reason: "error", error: erro }),
+    );
+  });
+
+  it("falha DEPOIS do prazo: o pedido seguinte recebe o ERRO, e nao 'ainda em andamento' para sempre", async () => {
+    // Achado da revisao de 23/12/2026: a falha chegava sem ninguem esperando, nada
+    // era guardado, e cada visita recomecava do zero. Um tipo que sempre estoura o
+    // tempo deixaria o index inteiro em 503.
+    let agora = 0;
+    const timers = manualTimers();
+    const onFailure = vi.fn();
+    const guard = createCountsGuard<number>({
+      deadlineMs: 1_000,
+      slowFailureMs: 10_000,
+      now: () => agora,
+      onFailure,
+      ...timers,
+    });
+    const lenta = deferred<number>();
+    const primeira = guard.get("pessoas", () => lenta.promise);
+    timers.fireAll();
+    await expect(primeira).rejects.toBeInstanceOf(SitemapCountsPendingError);
+    const erro = new Error("statement timeout");
+    agora = 5_000;
+    lenta.reject(erro);
+    await vi.waitFor(() => expect(onFailure).toHaveBeenCalledWith({ key: "pessoas", error: erro }));
+
+    // Falha recente: responde na hora com ela, sem outra contagem condenada.
+    const load = vi.fn(() => new Promise<number>(() => {}));
+    agora = 6_000;
+    await expect(guard.get("pessoas", load)).rejects.toBe(erro);
+    expect(load).not.toHaveBeenCalled();
+
+    // Passado o descanso, tenta de novo; se tambem atrasar, a resposta e o erro conhecido.
+    agora = 20_000;
+    const terceira = guard.get("pessoas", load);
+    timers.fireAll();
+    await expect(terceira).rejects.toBe(erro);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("falha lenta com anterior: segue respondendo a anterior, sem repetir a contagem", async () => {
+    let agora = 0;
+    const timers = manualTimers();
+    const guard = createCountsGuard<number>({
+      deadlineMs: 1_000,
+      slowFailureMs: 10_000,
+      now: () => agora,
+      ...timers,
+    });
+    await guard.get("pessoas", async () => 7);
+    const lenta = deferred<number>();
+    const resposta = guard.get("pessoas", () => lenta.promise);
+    timers.fireAll();
+    await expect(resposta).resolves.toBe(7);
+    agora = 5_000;
+    lenta.reject(new Error("statement timeout"));
+    await lenta.promise.catch(() => undefined);
+    await Promise.resolve();
+    const load = vi.fn(async () => 9);
+    await vi.waitFor(async () => expect(await guard.get("pessoas", load)).toBe(7));
+    expect(load).not.toHaveBeenCalled();
+    agora = 20_000;
+    await expect(guard.get("pessoas", load)).resolves.toBe(9);
+  });
+
+  it("falha RAPIDA (banco fora por um instante) nao segura a visita seguinte", async () => {
+    const guard = createCountsGuard<number>({
+      deadlineMs: 1_000,
+      slowFailureMs: 10_000,
+      now: () => 0,
+      ...manualTimers(),
+    });
+    await expect(guard.get("pessoas", () => Promise.reject(new Error("caiu")))).rejects.toThrow("caiu");
+    await expect(guard.get("pessoas", async () => 5)).resolves.toBe(5);
+  });
+
+  it("em fila, uma contagem por vez, e a que falha nao trava a seguinte", async () => {
+    const guard = createCountsGuard<number>({ deadlineMs: 1_000, serial: true, ...manualTimers() });
+    const pessoas = deferred<number>();
+    const temporadas = vi.fn(async () => 2);
+    const a = guard.get("pessoas", () => pessoas.promise);
+    const b = guard.get("temporadas", temporadas);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(temporadas).not.toHaveBeenCalled();
+    pessoas.reject(new Error("caiu"));
+    await expect(a).rejects.toThrow("caiu");
+    await expect(b).resolves.toBe(2);
   });
 });

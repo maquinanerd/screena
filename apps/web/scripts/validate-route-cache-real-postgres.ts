@@ -665,6 +665,13 @@ async function main(): Promise<void> {
           ...env,
           NODE_ENV: "production",
           CINERIE_HEARTBEAT_DISABLED: "true",
+          // Pelo mesmo motivo: o aquecimento do sitemap, 15 s depois da subida,
+          // leria o catalogo dentro da janela de medida de outra rota.
+          CINERIE_SITEMAP_WARMUP: "off",
+          // O `<meta robots>` que se confere e o de PRODUCAO. Com a chave desligada,
+          // toda pagina sai `noindex, nofollow` e a prova nao distinguiria nada.
+          CINERIE_PUBLIC_INDEXING_ENABLED: "true",
+          CINERIE_PUBLIC_SITE_URL: "https://cinerie.com",
           CINERIE_SURFACE_CACHE: surfaceCache,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -746,6 +753,7 @@ async function main(): Promise<void> {
       ["/pt/pessoas/", "listagem de pessoas"],
       ["/pt/noticias/", "listagem de noticias"],
       ["/pt/autores/", "listagem de autores"],
+      ["/pt/autores/redacao-cinerie/", "pagina de autor"],
       ["/pt/", "home"],
     ];
     for (const [route, label] of listagens) {
@@ -792,6 +800,68 @@ async function main(): Promise<void> {
       `procurado: "${esperadoAna}" e "${esperadoRedacao}"`,
     );
 
+    // A PAGINA DO AUTOR, em paginas de 100. Ana assina uma materia a cada quatro:
+    // a mais recente dela e a 4, a mais antiga e a ultima.
+    const daAna = async (query: string) => {
+      const res = await fetch(`${base}/pt/autores/ana-souza/${query}`);
+      const html = await res.text();
+      const ids = [...html.matchAll(/href="\/pt\/noticias\/materia-(\d+)\/"/g)].map((m) => Number(m[1]));
+      return { status: res.status, html, ids: [...new Set(ids)] };
+    };
+    const paginasDaAna = ARTICLE_COUNT / 4 / 100;
+    const primeira = await daAna("");
+    const ultima = await daAna(`?pagina=${paginasDaAna}`);
+    record(
+      "pagina de autor: as 100 mais recentes dele na primeira, as 100 mais antigas na ultima",
+      JSON.stringify(primeira.ids) === JSON.stringify(Array.from({ length: 100 }, (_, i) => (i + 1) * 4)) &&
+        ultima.ids.length === 100 &&
+        ultima.ids.at(-1) === ARTICLE_COUNT,
+      `primeira: ${primeira.ids.length} (${primeira.ids[0]}..${primeira.ids.at(-1)}) | ` +
+        `ultima: ${ultima.ids.length} (${ultima.ids[0]}..${ultima.ids.at(-1)})`,
+    );
+    const alem = await daAna(`?pagina=${paginasDaAna + 1}`);
+    const invalida = await daAna("?pagina=abc");
+    const robotsDe = (html: string) => /<meta name="robots" content="([^"]*)"/.exec(html)?.[1] ?? "(sem robots)";
+    record(
+      "pagina de autor: a primeira indexa, a numerada sai `noindex, follow`; acima da ultima ou invalida e 404",
+      ultima.status === 200 &&
+        robotsDe(primeira.html).startsWith("index, follow") &&
+        robotsDe(ultima.html) === "noindex, follow" &&
+        alem.status === 404 &&
+        invalida.status === 404,
+      `primeira: ${robotsDe(primeira.html)} | ultima: ${ultima.status} ${robotsDe(ultima.html)} | ` +
+        `alem=${alem.status} invalida=${invalida.status}`,
+    );
+
+    // ENDERECO NA VERTICAL ERRADA: a serie pedida como filme vai para a serie; slug
+    // que existe nas duas nunca desvia; slug que nao existe continua 404.
+    const [serie] = await sql.q<{ slug: string }>(
+      `SELECT s.slug FROM slugs s WHERE s.entity_type = 'tv' AND s.is_canonical
+         AND NOT EXISTS (SELECT 1 FROM slugs f WHERE f.entity_type = 'movie' AND f.slug = s.slug)
+       ORDER BY s.entity_id LIMIT 1`,
+    );
+    const desvio = async (caminho: string) => {
+      const res = await fetch(`${base}${caminho}`, { redirect: "manual" });
+      await res.arrayBuffer();
+      return `${res.status} ${res.headers.get("location") ?? ""}`.trim();
+    };
+    const trocado = [await desvio(`/pt/filmes/${serie?.slug}/`), await desvio(`/pt/filmes/${serie?.slug}/`)];
+    const nasDuas = [
+      await desvio(`/pt/filmes/${COLLISION_SLUG}/`),
+      await desvio(`/pt/series/${COLLISION_SLUG}/`),
+    ];
+    const semObra = await desvio("/pt/filmes/nao-existe-em-lugar-nenhum/");
+    record(
+      "serie pedida como filme: 308 direto para a serie, tambem na segunda visita",
+      trocado.every((r) => r.startsWith("308 ") && r.endsWith(`/pt/series/${serie?.slug}/`)),
+      trocado.join(" | "),
+    );
+    record(
+      "slug nas DUAS verticais nao desvia, e o que nao existe continua 404",
+      nasDuas.every((r) => r === "200") && semObra === "404",
+      `${nasDuas.join(" | ")} | inexistente: ${semObra}`,
+    );
+
     // ------------------------------------------------------------------ (3c)
     // A MEMORIA DE VITRINE, num Next com ela ligada.
     if (statsOk) {
@@ -828,6 +898,49 @@ async function main(): Promise<void> {
         "memoria de vitrine: materia RETIRADA some da home na visita seguinte",
         antes && !depois,
         `${alvo} antes=${antes ? "presente" : "AUSENTE"} depois=${depois ? "PRESENTE" : "ausente"}`,
+      );
+
+      // O SITEMAP COM A MEMORIA LIGADA, que e como ele roda em producao.
+      const contagens = async (): Promise<number> =>
+        (
+          await sql.q<{ n: number }>(
+            `SELECT COALESCE(SUM(calls), 0)::int AS n FROM pg_stat_statements
+             WHERE query NOT LIKE '%pg_stat_statements%' AND query LIKE '%ROW_NUMBER() OVER (ORDER BY u.id)%'`,
+          )
+        )[0]?.n ?? -1;
+      const pedirIndex = async () => {
+        await resetStatementStats(sql);
+        const resposta = await fetch(`${guardado}/sitemap.xml`);
+        const xml = await resposta.text();
+        return { status: resposta.status, arquivos: (xml.match(/<loc>/g) ?? []).length, contou: await contagens() };
+      };
+      const primeiroIndex = await pedirIndex();
+      const segundoIndex = await pedirIndex();
+      record(
+        "sitemap: o index conta uma vez por tipo, e a segunda visita nao conta de novo",
+        primeiroIndex.status === 200 &&
+          segundoIndex.status === 200 &&
+          primeiroIndex.arquivos > 0 &&
+          segundoIndex.arquivos === primeiroIndex.arquivos &&
+          primeiroIndex.contou === 6 &&
+          segundoIndex.contou === 0,
+        `1a: ${primeiroIndex.status}, ${primeiroIndex.arquivos} arquivos, ${primeiroIndex.contou} contagens | ` +
+          `2a: ${segundoIndex.status}, ${segundoIndex.arquivos} arquivos, ${segundoIndex.contou} contagens`,
+      );
+
+      // A memoria guarda a contagem, nunca os enderecos: materia retirada some do arquivo.
+      const noArquivo = async () =>
+        (await (await fetch(`${guardado}/sitemaps/sitemap-pt-BR-news-1.xml`)).text()).includes(
+          "/pt/noticias/materia-1/<",
+        );
+      const listada = await noArquivo();
+      await sql.x(`UPDATE article_translations SET review_status = 'blocked' WHERE slug = 'materia-1'`);
+      const aindaListada = await noArquivo();
+      await sql.x(`UPDATE article_translations SET review_status = 'published' WHERE slug = 'materia-1'`);
+      record(
+        "sitemap: materia RETIRADA some do arquivo na leitura seguinte, com a contagem guardada",
+        listada && !aindaListada,
+        `antes=${listada ? "presente" : "AUSENTE"} depois=${aindaListada ? "PRESENTE" : "ausente"}`,
       );
     }
 
