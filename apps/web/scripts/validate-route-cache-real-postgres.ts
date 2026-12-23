@@ -665,6 +665,9 @@ async function main(): Promise<void> {
           ...env,
           NODE_ENV: "production",
           CINERIE_HEARTBEAT_DISABLED: "true",
+          // Pelo mesmo motivo: o aquecimento do sitemap, 15 s depois da subida,
+          // leria o catalogo dentro da janela de medida de outra rota.
+          CINERIE_SITEMAP_WARMUP: "off",
           CINERIE_SURFACE_CACHE: surfaceCache,
         },
         stdio: ["ignore", "pipe", "pipe"],

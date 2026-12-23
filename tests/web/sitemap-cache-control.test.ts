@@ -45,8 +45,10 @@ describe('Cache-Control dos sitemaps', () => {
   })
 
   it('(4) as tres rotas usam a regra — e passam adiante o sinal de falha', () => {
-    expect(route('sitemap.xml')).toContain('sitemapCacheControl("sitemap", degraded)')
-    expect(route('sitemaps', '[shard]')).toContain('sitemapCacheControl("sitemap", result.degraded)')
+    // INDICE E ARQUIVOS (23/12/2026): a rota delega status e cabecalhos, e a funcao
+    // pura e provada em `sitemap-response.test.ts`.
+    expect(route('sitemap.xml')).toContain('sitemapResponse(await getSitemapIndexXml())')
+    expect(route('sitemaps', '[shard]')).toContain('sitemapResponse(await getSitemapShardXml(shard))')
 
     // NOTICIAS: a rota passou a delegar o mapeamento inteiro (status +
     // cabecalhos), porque "nenhuma materia na janela" e "banco fora" deixaram de

@@ -7,8 +7,12 @@
  *    `MAX(updated_at)` de cada conjunto, e deriva o numero de shards por
  *    `ceil(total / limit)`. So gera os ENDERECOS dos shards — sem buscar URLs.
  *  - `/sitemaps/{id}.xml` (shard) consulta SOMENTE a sua pagina, de UM tipo, com
- *    `ORDER BY` deterministico + `LIMIT/OFFSET` no banco. Nao busca outras
- *    paginas, nao mistura tipos, nao monta todos os shards para devolver um.
+ *    `ORDER BY` deterministico + `LIMIT` no banco. Nao busca outras paginas, nao
+ *    mistura tipos, nao monta todos os shards para devolver um.
+ *  - A pagina comeca depois do ULTIMO ID da pagina anterior (`cuts`, apurado junto
+ *    da contagem), e nao por `OFFSET` (2026-12-23): com `OFFSET 30000` o banco
+ *    reavaliava o portao das 30.000 linhas que ia jogar fora, e o arquivo de
+ *    pessoas 4 nao respondia dentro dos 100 s da borda.
  *
  * Todas as EXCLUSOES acontecem no WHERE (nunca "carregar tudo e filtrar com um
  * Set em memoria"): idioma nao publicado, entidade sem slug canonico/sem titulo,
@@ -40,8 +44,10 @@
  * (`entityPageImageUrls`) do JSON-LD da ficha. A imagem nao entra no WHERE nem
  * nas contagens: index, teto por tipo e numero de shards contam URLs.
  *
- * Invariantes 3/4: zero API externa, zero Gemini; so PostgreSQL local. FAIL-CLOSED
- * em falha de banco. Serializacao XML pura via `@screena/seo`
+ * Invariantes 3/4: zero API externa, zero Gemini; so PostgreSQL local. Falha de
+ * banco, ou contagem que ainda nao terminou, e resposta `unavailable`: a rota
+ * responde 503 com `Retry-After`, nunca lista vazia nem 404 (404 diz ao buscador
+ * que o arquivo deixou de existir). Serializacao XML pura via `@screena/seo`
  * (`renderUrlset`/`renderSitemapIndex`). `planSitemapShards` NAO e o mecanismo de
  * runtime — permanece no pacote SEO apenas para colecoes pequenas/testes puros.
  */
@@ -123,7 +129,15 @@ import {
   type DecisionCoverage,
   type DecisionEntity,
 } from "./decision-coverage";
-import { createCountsGuard, SITEMAP_COUNTS_DEADLINE_MS } from "./sitemap-counts-guard";
+import { isSurfaceCacheEnabled } from "../surface-cache";
+import {
+  createCountsGuard,
+  NO_COUNTS_WINDOW,
+  SITEMAP_COUNTS_DEADLINE_MS,
+  SitemapCountsPendingError,
+  type CountsGuard,
+  type CountsWindow,
+} from "./sitemap-counts-guard";
 
 // Reexportados daqui de proposito: a suite de governanca e o validador real ja
 // importavam estes nomes deste modulo, e a regra continua sendo uma so.
@@ -445,9 +459,16 @@ export interface SitemapXmlResponse {
   contentType: string;
   /**
    * `true` quando o XML e o FAIL-CLOSED de uma falha, e nao a lista do momento.
-   * A rota responde igual, mas manda a borda nao guardar (`sitemap-cache-control.ts`).
+   * Tambem quando um tipo saiu do index porque a contagem dele falhou: o XML vale,
+   * mas a borda nao guarda (`sitemap-cache-control.ts`).
    */
   degraded?: boolean;
+  /**
+   * `true` quando nao ha o que responder agora: banco fora, ou contagem ainda em
+   * andamento e nenhuma anterior. A rota devolve 503 com `Retry-After`
+   * (`sitemap-response.ts`), e o buscador volta depois sem perder o que ja leu.
+   */
+  unavailable?: boolean;
 }
 
 export interface SitemapPageOptions {
@@ -467,6 +488,35 @@ export interface SitemapPageOptions {
 interface Aggregate {
   count: number;
   maxLastmod: Date | null;
+  /**
+   * O ultimo id de cada pagina CHEIA, na ordem da pagina: `cuts[0]` fecha a
+   * pagina 1. Vazio quando o tipo cabe numa pagina so ou nao tem corte apurado
+   * (galerias, banco falso de teste) — e entao a pagina usa `OFFSET`.
+   */
+  cuts: readonly bigint[];
+}
+
+/** O que a consulta de contagem devolve. */
+interface AggregateRow {
+  n: number;
+  maxmod: Date | null;
+  cuts?: bigint[] | null;
+}
+
+/** De onde a pagina do shard comeca. */
+interface PageStart {
+  readonly afterId: bigint;
+  readonly offset: number;
+}
+
+/**
+ * Depois do corte da pagina anterior, sem `OFFSET`. Sem corte apurado, o
+ * comportamento antigo: do comeco, pulando as linhas das paginas anteriores.
+ */
+function pageStart(cuts: readonly bigint[], page: number, limit: number): PageStart {
+  if (page === 1) return { afterId: 0n, offset: 0 };
+  const cut = cuts[page - 2];
+  return cut === undefined ? { afterId: 0n, offset: (page - 1) * limit } : { afterId: cut, offset: 0 };
 }
 
 interface PageRow {
@@ -492,8 +542,14 @@ function isoOrNull(date: Date | null): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Consultas por tipo: CONTAGEM (+ max lastmod) e PAGINA (LIMIT/OFFSET no banco).
-// Exclusoes 100% no WHERE. Idioma/limite/offset sao PARAMETROS ($queryRaw).
+// Consultas por tipo: CONTAGEM (+ max lastmod + cortes de pagina) e PAGINA
+// (depois do corte, com LIMIT no banco). Exclusoes 100% no WHERE. Idioma, limite,
+// corte e offset sao PARAMETROS ($queryRaw).
+//
+// OS CORTES SAEM DA PROPRIA CONTAGEM, por fora dela: a consulta de dentro continua
+// a de sempre (mesmo FROM, mesmo WHERE), so passa a juntar os ids que ja contou, e
+// a de fora escolhe o ultimo de cada pagina cheia. Os ids nao saem do banco: a
+// resposta traz um numero por arquivo.
 // ---------------------------------------------------------------------------
 
 async function aggregateEntity(
@@ -501,6 +557,7 @@ async function aggregateEntity(
   type: EntitySitemapType,
   language: string,
   coverage: DecisionCoverage,
+  limit: number,
 ): Promise<Aggregate> {
   // Chave de EMERGENCIA do portao de relevancia, lida a cada consulta (runtime).
   const relevanceOff = !isRelevanceGateEnabled();
@@ -509,10 +566,16 @@ async function aggregateEntity(
   const absentPerson = absentDecisionFor(coverage, "person");
   const absentSeason = absentDecisionFor(coverage, "season");
   const absentEpisode = absentDecisionFor(coverage, "episode");
-  let rows: { n: number; maxmod: Date | null }[];
+  let rows: AggregateRow[];
   if (type === "movies") {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(m.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(m.updated_at) AS maxmod, ARRAY_AGG(s.entity_id) AS ids
       FROM slugs s JOIN movies m ON m.id = s.entity_id
       WHERE s.entity_type = 'movie' AND s.language_code = ${language} AND s.is_canonical = true
         AND BTRIM(m.title_original) <> ''
@@ -559,10 +622,17 @@ async function aggregateEntity(
         AND COALESCE((SELECT d.decision::text FROM page_indexability_decisions d
           WHERE d.entity_type = 'movie' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
-          LIMIT 1), ${absentMovie}) = 'index'`;
+          LIMIT 1), ${absentMovie}) = 'index'
+      ) q`;
   } else if (type === "series") {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(t.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(t.updated_at) AS maxmod, ARRAY_AGG(s.entity_id) AS ids
       FROM slugs s JOIN tv_shows t ON t.id = s.entity_id
       WHERE s.entity_type = 'tv' AND s.language_code = ${language} AND s.is_canonical = true
         AND BTRIM(t.name_original) <> ''
@@ -609,10 +679,17 @@ async function aggregateEntity(
         AND COALESCE((SELECT d.decision::text FROM page_indexability_decisions d
           WHERE d.entity_type = 'tv' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
-          LIMIT 1), ${absentTv}) = 'index'`;
+          LIMIT 1), ${absentTv}) = 'index'
+      ) q`;
   } else if (type === "people") {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(p.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(p.updated_at) AS maxmod, ARRAY_AGG(s.entity_id) AS ids
       FROM slugs s JOIN people p ON p.id = s.entity_id
       WHERE s.entity_type = 'person' AND s.language_code = ${language} AND s.is_canonical = true
         AND BTRIM(p.name) <> ''
@@ -670,10 +747,17 @@ async function aggregateEntity(
         AND COALESCE((SELECT d.decision::text FROM page_indexability_decisions d
           WHERE d.entity_type = 'person' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
-          LIMIT 1), ${absentPerson}) = 'index'`;
+          LIMIT 1), ${absentPerson}) = 'index'
+      ) q`;
   } else if (type === "news") {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(at.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(at.updated_at) AS maxmod, ARRAY_AGG(at.id) AS ids
       FROM article_translations at JOIN articles a ON a.id = at.article_id
       WHERE at.language_code = ${language}
         AND at.review_status IN ('human_reviewed','published')
@@ -684,12 +768,19 @@ async function aggregateEntity(
         AND at.index_status = 'index'
         AND LENGTH(BTRIM(COALESCE(at.body, ''))) >= ${MIN_ARTICLE_BODY_CHARS}
         AND (a.requires_attribution = false OR BTRIM(COALESCE(a.source_name, '')) <> '')
-        AND (a.requires_linkback = false OR BTRIM(COALESCE(a.source_url, '')) <> '')`;
+        AND (a.requires_linkback = false OR BTRIM(COALESCE(a.source_url, '')) <> '')
+      ) q`;
   } else if (type === "imagens" || type === "videos") {
     rows = await aggregateGallery(prisma, type, language, coverage);
   } else if (type === "seasons") {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(se.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(se.updated_at) AS maxmod, ARRAY_AGG(se.id) AS ids
       FROM seasons se
       JOIN tv_shows t ON t.id = se.tv_show_id
       JOIN slugs s ON s.entity_type = 'tv' AND s.entity_id = t.id
@@ -755,10 +846,17 @@ async function aggregateEntity(
         AND COALESCE((SELECT d.decision::text FROM page_indexability_decisions d
           WHERE d.entity_type = 'season' AND d.entity_id = se.id
             AND d.language_code = ${language} AND d.is_current = true
-          LIMIT 1), ${absentSeason}) = 'index'`;
+          LIMIT 1), ${absentSeason}) = 'index'
+      ) q`;
   } else {
-    rows = await prisma.$queryRaw<{ n: number; maxmod: Date | null }[]>`
-      SELECT COUNT(*)::int AS n, MAX(e.updated_at) AS maxmod
+    rows = await prisma.$queryRaw<AggregateRow[]>`
+      SELECT q.n, q.maxmod, (
+        SELECT ARRAY_AGG(r.id ORDER BY r.id) FROM (
+          SELECT u.id, ROW_NUMBER() OVER (ORDER BY u.id) AS rn FROM UNNEST(q.ids) AS u(id)
+        ) r WHERE r.rn % ${limit}::int = 0
+      ) AS cuts
+      FROM (
+      SELECT COUNT(*)::int AS n, MAX(e.updated_at) AS maxmod, ARRAY_AGG(e.id) AS ids
       FROM episodes e
       JOIN seasons se ON se.id = e.season_id
       JOIN tv_shows t ON t.id = e.tv_show_id
@@ -814,9 +912,14 @@ async function aggregateEntity(
         AND COALESCE((SELECT d.decision::text FROM page_indexability_decisions d
           WHERE d.entity_type = 'episode' AND d.entity_id = e.id
             AND d.language_code = ${language} AND d.is_current = true
-          LIMIT 1), ${absentEpisode}) = 'index'`;
+          LIMIT 1), ${absentEpisode}) = 'index'
+      ) q`;
   }
-  return { count: rows[0]?.n ?? 0, maxLastmod: rows[0]?.maxmod ?? null };
+  return {
+    count: rows[0]?.n ?? 0,
+    maxLastmod: rows[0]?.maxmod ?? null,
+    cuts: rows[0]?.cuts ?? [],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -989,7 +1092,7 @@ async function pageEntity(
   type: SimpleSitemapType,
   language: string,
   limit: number,
-  offset: number,
+  { afterId, offset }: PageStart,
   coverage: DecisionCoverage,
 ): Promise<PageRow[]> {
   // Chave de EMERGENCIA do portao de relevancia, lida a cada consulta (runtime).
@@ -1048,6 +1151,7 @@ async function pageEntity(
           WHERE d.entity_type = 'movie' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
           LIMIT 1), ${absentMovie}) = 'index'
+        AND s.entity_id > ${afterId}
       ORDER BY s.entity_id ASC LIMIT ${limit} OFFSET ${offset}`;
   }
   if (type === "series") {
@@ -1101,6 +1205,7 @@ async function pageEntity(
           WHERE d.entity_type = 'tv' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
           LIMIT 1), ${absentTv}) = 'index'
+        AND s.entity_id > ${afterId}
       ORDER BY s.entity_id ASC LIMIT ${limit} OFFSET ${offset}`;
   }
   if (type === "people") {
@@ -1164,6 +1269,7 @@ async function pageEntity(
           WHERE d.entity_type = 'person' AND d.entity_id = s.entity_id
             AND d.language_code = ${language} AND d.is_current = true
           LIMIT 1), ${absentPerson}) = 'index'
+        AND s.entity_id > ${afterId}
       ORDER BY s.entity_id ASC LIMIT ${limit} OFFSET ${offset}`;
   }
   return prisma.$queryRaw<PageRow[]>`
@@ -1179,6 +1285,7 @@ async function pageEntity(
       AND LENGTH(BTRIM(COALESCE(at.body, ''))) >= ${MIN_ARTICLE_BODY_CHARS}
       AND (a.requires_attribution = false OR BTRIM(COALESCE(a.source_name, '')) <> '')
       AND (a.requires_linkback = false OR BTRIM(COALESCE(a.source_url, '')) <> '')
+      AND at.id > ${afterId}
     ORDER BY at.id ASC LIMIT ${limit} OFFSET ${offset}`;
 }
 
@@ -1271,7 +1378,7 @@ async function pageSeasonEpisode(
   type: "seasons" | "episodes",
   language: string,
   limit: number,
-  offset: number,
+  { afterId, offset }: PageStart,
   coverage: DecisionCoverage,
 ): Promise<SitemapXmlUrl[]> {
   // Chave de EMERGENCIA do portao de relevancia, lida a cada consulta (runtime).
@@ -1350,6 +1457,7 @@ async function pageSeasonEpisode(
           WHERE d.entity_type = 'season' AND d.entity_id = se.id
             AND d.language_code = ${language} AND d.is_current = true
           LIMIT 1), ${absentSeason}) = 'index'
+        AND se.id > ${afterId}
       ORDER BY se.id ASC LIMIT ${limit} OFFSET ${offset}`;
     return rows
       .map((row) =>
@@ -1423,6 +1531,7 @@ async function pageSeasonEpisode(
           WHERE d.entity_type = 'episode' AND d.entity_id = e.id
             AND d.language_code = ${language} AND d.is_current = true
           LIMIT 1), ${absentEpisode}) = 'index'
+        AND e.id > ${afterId}
       ORDER BY e.id ASC LIMIT ${limit} OFFSET ${offset}`;
   return rows
     .map((row) =>
@@ -1604,29 +1713,71 @@ export function eligibleStaticRoutes(
  * So com o cliente de PRODUCAO (`guarded`). Cliente injetado (testes, validador
  * que isola um cenario) conta sempre, direto, como antes.
  *
- * A chave leva idioma, tipo, cobertura e a chave de emergencia do portao de
- * relevancia: se qualquer um muda, a contagem anterior nao serve de resposta.
+ * A chave leva idioma, tipo, tamanho do arquivo (os cortes dependem dele),
+ * cobertura e a chave de emergencia do portao de relevancia: se qualquer um muda,
+ * a contagem anterior nao serve de resposta.
+ *
+ * DUAS FILAS (23/12/2026). Dentro de cada fila as contagens rodam uma de cada vez;
+ * pessoas, temporadas e episodios levam minutos e nao podem segurar filmes, series
+ * e noticias, que sao tudo de que o arquivo estatico precisa.
+ *
+ * NO `globalThis` porque o build do Next pode dar a cada rota a sua copia do
+ * modulo: sem isso o index, os arquivos e o aquecimento da subida teriam tres
+ * memorias, e cada uma pagaria a contagem inteira.
  */
-const entityAggregateGuard = createCountsGuard<Aggregate>({
-  deadlineMs: SITEMAP_COUNTS_DEADLINE_MS,
-  onStale: ({ key, reason, error }) => {
-    console.warn(
-      `[sitemap] contagem ${key}: resposta com a contagem ANTERIOR (${reason === "deadline" ? "a nova passou do prazo e segue em segundo plano" : "a nova falhou"})`,
-      error ?? "",
-    );
-  },
-});
+const HEAVY_SITEMAP_TYPES: readonly EntitySitemapType[] = ["people", "seasons", "episodes"];
+
+/**
+ * Meia hora valendo sozinha; ate um dia, responde na hora e recarrega atras. O que
+ * fica guardado e a CONTAGEM, a data do index e os cortes de pagina — nunca as
+ * URLs: cada arquivo le o banco a cada pedido, entao uma ficha que saiu do indice
+ * ou uma materia despublicada some do arquivo na leitura seguinte.
+ */
+const SITEMAP_COUNTS_WINDOW: CountsWindow = { freshMs: 30 * 60_000, staleMs: 24 * 60 * 60_000 };
+
+const COUNTS_GUARDS_KEY = Symbol.for("cinerie.sitemap-counts-guards");
+
+interface CountsGuards {
+  readonly light: CountsGuard<Aggregate>;
+  readonly heavy: CountsGuard<Aggregate>;
+}
+
+function createEntityCountsGuard(): CountsGuard<Aggregate> {
+  return createCountsGuard<Aggregate>({
+    deadlineMs: SITEMAP_COUNTS_DEADLINE_MS,
+    serial: true,
+    window: () => (isSurfaceCacheEnabled() ? SITEMAP_COUNTS_WINDOW : NO_COUNTS_WINDOW),
+    onStale: ({ key, reason, error }) => {
+      console.warn(
+        `[sitemap] contagem ${key}: resposta com a contagem ANTERIOR (${reason === "deadline" ? "a nova passou do prazo e segue em segundo plano" : "a nova falhou"})`,
+        error ?? "",
+      );
+    },
+  });
+}
+
+function countsGuards(): CountsGuards {
+  const holder = globalThis as unknown as Record<symbol, CountsGuards | undefined>;
+  const existing = holder[COUNTS_GUARDS_KEY];
+  if (existing !== undefined) return existing;
+  const created: CountsGuards = { light: createEntityCountsGuard(), heavy: createEntityCountsGuard() };
+  holder[COUNTS_GUARDS_KEY] = created;
+  return created;
+}
 
 function guardedAggregate(
   prisma: PrismaClient,
   type: EntitySitemapType,
   language: string,
   coverage: DecisionCoverage,
+  limit: number,
   guarded: boolean,
 ): Promise<Aggregate> {
-  if (!guarded) return aggregateEntity(prisma, type, language, coverage);
-  const key = `${language}|${type}|${JSON.stringify(coverage)}|relevance:${isRelevanceGateEnabled() ? "on" : "off"}`;
-  return entityAggregateGuard.get(key, () => aggregateEntity(prisma, type, language, coverage));
+  if (!guarded) return aggregateEntity(prisma, type, language, coverage, limit);
+  const key = `${language}|${type}|${limit}|${JSON.stringify(coverage)}|relevance:${isRelevanceGateEnabled() ? "on" : "off"}`;
+  const guards = countsGuards();
+  const guard = HEAVY_SITEMAP_TYPES.includes(type) ? guards.heavy : guards.light;
+  return guard.get(key, () => aggregateEntity(prisma, type, language, coverage, limit));
 }
 
 /**
@@ -1634,13 +1785,27 @@ function guardedAggregate(
  * index com o cliente de producao e precisa de uma rodada sem historico.
  */
 export function resetSitemapCountsGuard(): void {
-  entityAggregateGuard.reset();
+  const guards = countsGuards();
+  guards.light.reset();
+  guards.heavy.reset();
+}
+
+/**
+ * Conta tudo uma vez, para a primeira visita depois de um deploy ja encontrar o
+ * index pronto. Chamada pela subida do servidor (`sitemap-warmup.ts`); ninguem
+ * espera por ela, e a falha de um tipo so adia aquele tipo para a visita seguinte.
+ */
+export async function warmSitemapCounts(): Promise<void> {
+  const prisma = getPrismaClient();
+  const coverage = await readDecisionCoverage(prisma, SITEMAP_LANGUAGE);
+  await allEntityCounts(prisma, SITEMAP_LANGUAGE, coverage, SITEMAP_URL_LIMIT, true);
 }
 
 async function allEntityCounts(
   prisma: PrismaClient,
   language: string,
   coverage: DecisionCoverage,
+  limit: number,
   guarded: boolean,
   types: readonly EntitySitemapType[] = ENTITY_TYPES,
 ): Promise<{
@@ -1648,10 +1813,13 @@ async function allEntityCounts(
   maxLastmod: Record<EntitySitemapType, Date | null>;
   /** Tipos cuja contagem FALHOU: saem do index, e so eles. */
   unavailable: EntitySitemapType[];
+  /** Tipos cuja contagem ainda nao terminou e nao tem anterior. */
+  pending: EntitySitemapType[];
 }> {
   const counts = {} as Record<EntitySitemapType, number>;
   const maxLastmod = {} as Record<EntitySitemapType, Date | null>;
   const unavailable: EntitySitemapType[] = [];
+  const pending: EntitySitemapType[] = [];
   // Tipo suspenso fica em ZERO, e nao `undefined`: `eligibleStaticRoutes` le
   // este mapa por chave, e um `undefined` tipado como `number` atravessaria o
   // typecheck para explodir so no render.
@@ -1667,20 +1835,33 @@ async function allEntityCounts(
   // um tipo. Agora a consulta que falha tira do index SO o seu tipo — e se o
   // banco inteiro caiu, todos falham um a um e o resultado converge para vazio
   // pelo motivo certo.
-  for (const type of types) {
+  const countType = async (type: EntitySitemapType): Promise<void> => {
     try {
-      const agg = await guardedAggregate(prisma, type, language, coverage, guarded);
+      const agg = await guardedAggregate(prisma, type, language, coverage, limit, guarded);
       counts[type] = agg.count;
       maxLastmod[type] = agg.maxLastmod;
     } catch (error) {
+      if (error instanceof SitemapCountsPendingError) {
+        console.warn(`[sitemap] a contagem do tipo ${type} ainda nao terminou e nao ha anterior.`);
+        pending.push(type);
+        return;
+      }
       console.error(
         `[sitemap] a contagem do tipo ${type} falhou; SO este tipo sai do index, os demais seguem:`,
         error,
       );
       unavailable.push(type);
     }
+  };
+  if (guarded) {
+    // TODOS contra o MESMO relogio (23/12/2026). Em sequencia, o prazo de cada
+    // tipo se somava ao dos outros e o index passava dos 100 s da borda. Quem
+    // limita a concorrencia no banco sao as duas filas do guarda, nao este laco.
+    await Promise.all(types.map(countType));
+  } else {
+    for (const type of types) await countType(type);
   }
-  return { counts, maxLastmod, unavailable };
+  return { counts, maxLastmod, unavailable, pending };
 }
 
 /**
@@ -1703,15 +1884,21 @@ async function staticShardCounts(
   prisma: PrismaClient,
   language: string,
   coverage: DecisionCoverage,
+  limit: number,
   guarded: boolean,
 ): ReturnType<typeof allEntityCounts> {
-  const base = await allEntityCounts(prisma, language, coverage, guarded, STATIC_SHARD_TYPES);
-  if (STATIC_SHARD_TYPES.some((type) => base.counts[type] > 0)) return base;
-  return allEntityCounts(prisma, language, coverage, guarded, [...STATIC_SHARD_TYPES, "people"]);
+  const base = await allEntityCounts(prisma, language, coverage, limit, guarded, STATIC_SHARD_TYPES);
+  if (base.pending.length > 0 || STATIC_SHARD_TYPES.some((type) => base.counts[type] > 0)) return base;
+  return allEntityCounts(prisma, language, coverage, limit, guarded, [...STATIC_SHARD_TYPES, "people"]);
 }
 
 function shardId(language: string, type: string, page: number): string {
   return `sitemap-${language}-${type}-${page}`;
+}
+
+/** Nada a dizer agora: a rota responde 503 e a borda nao guarda. */
+function unavailableSitemap(xml: string): SitemapXmlResponse {
+  return { xml, contentType: SITEMAP_CONTENT_TYPE, degraded: true, unavailable: true };
 }
 
 function shardCountFor(total: number, limit: number): number {
@@ -1736,12 +1923,16 @@ export async function getSitemapIndexXml(
     // index inteiro ainda sai vazio (catch abaixo).
     const coverage = await readDecisionCoverage(prisma, language);
     warnUnarmedGates(coverage);
-    const { counts, maxLastmod, unavailable } = await allEntityCounts(
+    const { counts, maxLastmod, unavailable, pending } = await allEntityCounts(
       prisma,
       language,
       coverage,
+      limit,
       client === undefined,
     );
+    // Um index sem um tipo diria ao buscador que aqueles arquivos deixaram de
+    // existir. Enquanto falta contar, a resposta honesta e "volte daqui a pouco".
+    if (pending.length > 0) return unavailableSitemap(renderSitemapIndex([]));
 
     // TETO POR TIPO: antes de anunciar um shard sequer. Ver SITEMAP_TYPE_URL_CEILING.
     // So entra na avaliacao quem conseguiu ser contado; tipo `unavailable` ja
@@ -1778,18 +1969,26 @@ export async function getSitemapIndexXml(
       });
     }
 
-    return { xml: renderSitemapIndex(entries), contentType: SITEMAP_CONTENT_TYPE };
+    // Nenhum tipo pode ser contado: o banco caiu depois da cobertura.
+    if (unavailable.length === ENTITY_TYPES.length) return unavailableSitemap(renderSitemapIndex([]));
+    return {
+      xml: renderSitemapIndex(entries),
+      contentType: SITEMAP_CONTENT_TYPE,
+      // Index sem um tipo cuja contagem falhou vale para quem pediu agora, mas nao
+      // pode ficar 15 minutos na borda como se fosse o sitemap inteiro.
+      ...(unavailable.length > 0 ? { degraded: true } : {}),
+    };
   } catch (error) {
     // FAIL-CLOSED GLOBAL so para o que afeta TODOS os tipos: o cliente do banco e
     // a cobertura de decisoes. Falha de UM tipo nao chega aqui — ela e isolada em
     // `allEntityCounts`, e teto estourado e isolado pelo relatorio acima.
-    console.error("[sitemap] falha ao montar o sitemap index; fail-closed (index vazio):", error);
-    return { xml: renderSitemapIndex([]), contentType: SITEMAP_CONTENT_TYPE, degraded: true };
+    console.error("[sitemap] falha ao montar o sitemap index; resposta indisponivel (503):", error);
+    return unavailableSitemap(renderSitemapIndex([]));
   }
 }
 
 // ---------------------------------------------------------------------------
-// /sitemaps/{id}.xml — SHARD (uma pagina, um tipo, LIMIT/OFFSET no banco).
+// /sitemaps/{id}.xml — SHARD (uma pagina, um tipo, a partir do corte anterior).
 // ---------------------------------------------------------------------------
 
 /** Validacao ESTRITA do id do shard. Retorna null (=> 404) para qualquer desvio. */
@@ -1835,10 +2034,13 @@ export async function getSitemapShardXml(
 
     if (type === "static") {
       if (page !== 1) return null; // so existe 1 shard estatico
-      const [{ counts, maxLastmod }, hubs] = await Promise.all([
-        staticShardCounts(prisma, language, coverage, client === undefined),
+      const [{ counts, maxLastmod, unavailable, pending }, hubs] = await Promise.all([
+        staticShardCounts(prisma, language, coverage, limit, client === undefined),
         (opts?.staticHubDecisions ?? defaultStaticHubDecisions)(),
       ]);
+      // Sem uma das contagens, `/pt/filmes/` (ou series, ou noticias) sairia da
+      // lista como se tivesse deixado de existir.
+      if (pending.length > 0 || unavailable.length > 0) return unavailableSitemap(renderUrlset([]));
       const routes = eligibleStaticRoutes(counts, maxLastmod, hubs);
       if (routes.length === 0) return null;
       return { xml: renderUrlset(routes), contentType: SITEMAP_CONTENT_TYPE };
@@ -1846,11 +2048,12 @@ export async function getSitemapShardXml(
 
     const entityType = type as EntitySitemapType;
     // Uma contagem (deste tipo) para saber quantos shards existem.
-    const { count } = await guardedAggregate(
+    const { count, cuts } = await guardedAggregate(
       prisma,
       entityType,
       language,
       coverage,
+      limit,
       client === undefined,
     );
     // O MESMO teto que o index aplica, pela mesma funcao. Se so o index cortasse,
@@ -1868,22 +2071,23 @@ export async function getSitemapShardXml(
     const shards = shardCountFor(count, limit);
     if (page > shards) return null; // pagina acima do total -> 404
 
-    // SO a pagina pedida, deste tipo: LIMIT/OFFSET no banco.
-    const offset = (page - 1) * limit;
+    // SO a pagina pedida, deste tipo: a partir do corte da pagina anterior.
+    const start = pageStart(cuts, page, limit);
     const urls =
       entityType === "seasons" || entityType === "episodes"
-        ? await pageSeasonEpisode(prisma, entityType, language, limit, offset, coverage)
+        ? await pageSeasonEpisode(prisma, entityType, language, limit, start, coverage)
         : entityType === "imagens" || entityType === "videos"
-          ? await pageGallery(prisma, entityType, language, limit, offset, coverage)
+          ? await pageGallery(prisma, entityType, language, limit, (page - 1) * limit, coverage)
           : pageRowsToUrls(
               entityType,
-              await pageEntity(prisma, entityType, language, limit, offset, coverage),
+              await pageEntity(prisma, entityType, language, limit, start, coverage),
               await imageAuthorizationFor(prisma, entityType),
             );
     return { xml: renderUrlset(urls), contentType: SITEMAP_CONTENT_TYPE };
   } catch (error) {
-    // FAIL-CLOSED: erro de banco -> nao publica URLs incertas (404).
-    console.error(`[sitemap] falha ao montar shard ${rawShardId}; fail-closed (404):`, error);
-    return null;
+    // FAIL-CLOSED: nao publica URLs incertas. 503, e nunca 404 (ate 23/12/2026):
+    // o arquivo existe, e um 404 por banco lento diz ao buscador para esquece-lo.
+    console.error(`[sitemap] falha ao montar shard ${rawShardId}; resposta indisponivel (503):`, error);
+    return unavailableSitemap(renderUrlset([]));
   }
 }

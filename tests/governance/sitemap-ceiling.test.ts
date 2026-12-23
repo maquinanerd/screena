@@ -144,11 +144,34 @@ interface Query {
   readonly values: readonly unknown[];
 }
 
+interface FakeOptions {
+  /** Devolve os cortes de pagina junto da contagem, como o PostgreSQL faz. */
+  readonly cuts?: boolean;
+  /** Consulta que falha, como um banco que estourou o prazo. */
+  readonly fails?: (sql: string) => boolean;
+}
+
 class FakeDb {
-  constructor(private readonly data: DataSet) {}
+  constructor(
+    private readonly data: DataSet,
+    private readonly options: FakeOptions = {},
+  ) {}
 
   /** Registro das formas de gate vistas — o teste inspeciona para diagnostico. */
   readonly seen: string[] = [];
+
+  /** Os OFFSET que as consultas de pagina pediram. */
+  readonly offsets: number[] = [];
+
+  /** A linha da contagem; com `cuts`, o ultimo id de cada pagina cheia, do limite que a consulta mandou. */
+  private tally(rows: readonly { readonly id?: number }[], values: readonly unknown[]): unknown[] {
+    if (this.options.cuts !== true) return [{ n: rows.length, maxmod: null }];
+    const limit = values.find((v) => typeof v === "number") as number;
+    const cuts = rows.flatMap((row, i) =>
+      (i + 1) % limit === 0 && row.id !== undefined ? [BigInt(row.id)] : [],
+    );
+    return [{ n: rows.length, maxmod: null, cuts }];
+  }
 
   private coverage(): { entity_type: string; n: number }[] {
     const count = (rows: readonly Entity[]) => rows.filter((r) => r.decision !== null).length;
@@ -212,17 +235,22 @@ class FakeDb {
 
   private answer(q: Query): unknown[] {
     const sql = q.sql;
+    if (this.options.fails?.(sql) === true) throw new Error("banco falso: consulta recusada");
     // A consulta de cobertura: lista fixa de tipos via VALUES, com a contagem
     // SATURADA no piso (ver `readDecisionCoverage`). O fake devolve a contagem
     // real do conjunto — saturar ou nao nao muda o veredito do `>=`.
     if (sql.includes("AS t(entity_type)")) return this.coverage();
 
     const isCount = sql.includes("COUNT(*)::int AS n");
-    const slice = (rows: Entity[]) => {
+    const slice = (todas: Entity[]) => {
+      // O corte da pagina anterior e o unico bigint da consulta de pagina.
+      const after = (q.values.find((v) => typeof v === "bigint") as bigint | undefined) ?? 0n;
+      const rows = todas.filter((r) => r.id === undefined || BigInt(r.id) > after);
       const nums = q.values.filter((v) => typeof v === "number") as number[];
       // [.., limit, offset] — a paginacao e sempre os DOIS ultimos numericos.
       const offset = nums.length >= 2 ? (nums[nums.length - 1] ?? 0) : 0;
       const limit = nums.length >= 2 ? (nums[nums.length - 2] ?? rows.length) : rows.length;
+      this.offsets.push(offset);
       return rows.slice(offset, offset + limit);
     };
 
@@ -257,7 +285,7 @@ class FakeDb {
     if (kind === null) throw new Error(`consulta nao reconhecida pelo fake: ${sql.slice(0, 120)}`);
 
     const rows = this.eligible(kind, q.values);
-    if (isCount) return [{ n: rows.length, maxmod: null }];
+    if (isCount) return this.tally(rows, q.values);
     if (kind === "seasons") {
       return slice(rows).map((r) => ({ series_slug: r.slug, season_number: 1, lastmod: null }));
     }
@@ -467,5 +495,61 @@ describe("sitemap: o teto declarado", () => {
     } finally {
       erro.mockRestore();
     }
+  });
+});
+
+describe("sitemap: a pagina comeca depois do ultimo id da anterior", () => {
+  it("(10) com os cortes da contagem saem as MESMAS URLs, na mesma ordem, sem OFFSET", async () => {
+    // O defeito medido em 23/12/2026: `OFFSET 30000` reavaliava o portao das 30.000
+    // linhas que ia descartar, e o arquivo 4 de pessoas nao respondia em 100 s.
+    const comOffset = new FakeDb(dataset());
+    const comCortes = new FakeDb(dataset(), { cuts: true });
+    const antes = await buildSitemap(comOffset);
+    const depois = await buildSitemap(comCortes);
+    expect(depois.urls).toEqual(antes.urls);
+    expect(new Set(depois.urls).size).toBe(depois.urls.length);
+    expect(Math.max(...comOffset.offsets)).toBeGreaterThan(0); // o caminho sem corte segue valendo
+    expect(Math.max(...comCortes.offsets)).toBe(0);
+  });
+});
+
+describe("sitemap: falha nunca vira lista vazia nem arquivo inexistente", () => {
+  const dePessoas = (sql: string) => sql.includes("JOIN people p ON p.id = s.entity_id");
+
+  it("(11) um tipo falha: o index segue com os outros, marcado para nao ficar na borda", async () => {
+    const erro = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const prisma = new FakeDb(dataset(), { fails: dePessoas }).asPrisma();
+      const index = await getSitemapIndexXml({ limit: LIMIT }, prisma);
+      expect(index.unavailable).toBeUndefined();
+      expect(index.degraded).toBe(true);
+      expect(index.xml).toContain("-movies-1.xml");
+      expect(index.xml).not.toContain("-people-");
+
+      const shard = await getSitemapShardXml("sitemap-pt-BR-people-1.xml", { limit: LIMIT }, prisma);
+      expect(shard?.unavailable).toBe(true);
+    } finally {
+      erro.mockRestore();
+    }
+  });
+
+  it("(12) o banco inteiro falha: indisponivel, e nao 'nao ha nada a indexar'", async () => {
+    const erro = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const semBanco = new FakeDb(dataset(), { fails: () => true }).asPrisma();
+      expect((await getSitemapIndexXml({ limit: LIMIT }, semBanco)).unavailable).toBe(true);
+      const soCobertura = new FakeDb(dataset(), {
+        fails: (sql) => !sql.includes("AS t(entity_type)"),
+      }).asPrisma();
+      expect((await getSitemapIndexXml({ limit: LIMIT }, soCobertura)).unavailable).toBe(true);
+    } finally {
+      erro.mockRestore();
+    }
+  });
+
+  it("(13) pagina que nao existe continua sendo 404", async () => {
+    const prisma = new FakeDb(dataset(), { cuts: true }).asPrisma();
+    expect(await getSitemapShardXml("sitemap-pt-BR-movies-99.xml", { limit: LIMIT }, prisma)).toBeNull();
+    expect(await getSitemapShardXml("sitemap-pt-BR-outro-1.xml", { limit: LIMIT }, prisma)).toBeNull();
   });
 });

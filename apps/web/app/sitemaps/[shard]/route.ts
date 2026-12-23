@@ -7,7 +7,7 @@
  * local. Shard inexistente -> 404.
  */
 
-import { sitemapCacheControl } from "../../../src/lib/sitemap-cache-control";
+import { sitemapResponse } from "../../../src/lib/sitemap-response";
 import { getSitemapShardXml } from "../../../src/server/seo/sitemap-index";
 
 export const dynamic = "force-dynamic";
@@ -21,18 +21,6 @@ export async function GET(
   context: ShardRouteContext,
 ): Promise<Response> {
   const { shard } = await context.params;
-  const result = await getSitemapShardXml(shard);
-  if (result === null) {
-    return new Response("Not Found", {
-      status: 404,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
-  }
-  return new Response(result.xml, {
-    status: 200,
-    headers: {
-      "content-type": result.contentType,
-      "cache-control": sitemapCacheControl("sitemap", result.degraded),
-    },
-  });
+  const { status, body, headers } = sitemapResponse(await getSitemapShardXml(shard));
+  return new Response(body, { status, headers });
 }
