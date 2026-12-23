@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 
-import { serializeJsonLd } from '@screena/seo'
+import { serializeJsonLd, websiteId } from '@screena/seo'
 
 import { AnticipatedGrid } from '../../_components/anticipated-grid'
 import { EmptyState } from '../../_components/ds'
@@ -91,6 +91,15 @@ export default async function AnticipatedPage() {
       { '@type': 'ListItem', position: 2, name: TITLE, item: canonicalUrl },
     ],
   }
+  const collectionJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: TITLE,
+    url: canonicalUrl,
+    description: DESCRIPTION,
+    inLanguage: 'pt-BR',
+    isPartOf: { '@id': websiteId(SITE_URL) },
+  }
 
   return (
     <main data-vertical="anticipated">
@@ -119,6 +128,10 @@ export default async function AnticipatedPage() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(collectionJsonLd) }}
       />
     </main>
   )

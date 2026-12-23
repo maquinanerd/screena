@@ -749,6 +749,7 @@ async function main(): Promise<void> {
       ["/pt/pessoas/", "listagem de pessoas"],
       ["/pt/noticias/", "listagem de noticias"],
       ["/pt/autores/", "listagem de autores"],
+      ["/pt/autores/redacao-cinerie/", "pagina de autor"],
       ["/pt/", "home"],
     ];
     for (const [route, label] of listagens) {
@@ -793,6 +794,65 @@ async function main(): Promise<void> {
       "autores: a contagem de cada um e a do banco inteiro, nao a da listagem",
       textoAutores.includes(esperadoAna) && textoAutores.includes(esperadoRedacao),
       `procurado: "${esperadoAna}" e "${esperadoRedacao}"`,
+    );
+
+    // A PAGINA DO AUTOR, em paginas de 100. Ana assina uma materia a cada quatro:
+    // a mais recente dela e a 4, a mais antiga e a ultima.
+    const daAna = async (query: string) => {
+      const res = await fetch(`${base}/pt/autores/ana-souza/${query}`);
+      const html = await res.text();
+      const ids = [...html.matchAll(/href="\/pt\/noticias\/materia-(\d+)\/"/g)].map((m) => Number(m[1]));
+      return { status: res.status, html, ids: [...new Set(ids)] };
+    };
+    const paginasDaAna = ARTICLE_COUNT / 4 / 100;
+    const primeira = await daAna("");
+    const ultima = await daAna(`?pagina=${paginasDaAna}`);
+    record(
+      "pagina de autor: as 100 mais recentes dele na primeira, as 100 mais antigas na ultima",
+      JSON.stringify(primeira.ids) === JSON.stringify(Array.from({ length: 100 }, (_, i) => (i + 1) * 4)) &&
+        ultima.ids.length === 100 &&
+        ultima.ids.at(-1) === ARTICLE_COUNT,
+      `primeira: ${primeira.ids.length} (${primeira.ids[0]}..${primeira.ids.at(-1)}) | ` +
+        `ultima: ${ultima.ids.length} (${ultima.ids[0]}..${ultima.ids.at(-1)})`,
+    );
+    const alem = await daAna(`?pagina=${paginasDaAna + 1}`);
+    const invalida = await daAna("?pagina=abc");
+    record(
+      "pagina de autor: numerada sai `noindex, follow`; acima da ultima ou invalida e 404",
+      ultima.status === 200 &&
+        ultima.html.includes('<meta name="robots" content="noindex, follow"/>') &&
+        alem.status === 404 &&
+        invalida.status === 404,
+      `ultima=${ultima.status} alem=${alem.status} invalida=${invalida.status}`,
+    );
+
+    // ENDERECO NA VERTICAL ERRADA: a serie pedida como filme vai para a serie; slug
+    // que existe nas duas nunca desvia; slug que nao existe continua 404.
+    const [serie] = await sql.q<{ slug: string }>(
+      `SELECT s.slug FROM slugs s WHERE s.entity_type = 'tv' AND s.is_canonical
+         AND NOT EXISTS (SELECT 1 FROM slugs f WHERE f.entity_type = 'movie' AND f.slug = s.slug)
+       ORDER BY s.entity_id LIMIT 1`,
+    );
+    const desvio = async (caminho: string) => {
+      const res = await fetch(`${base}${caminho}`, { redirect: "manual" });
+      await res.arrayBuffer();
+      return `${res.status} ${res.headers.get("location") ?? ""}`.trim();
+    };
+    const trocado = [await desvio(`/pt/filmes/${serie?.slug}/`), await desvio(`/pt/filmes/${serie?.slug}/`)];
+    const nasDuas = [
+      await desvio(`/pt/filmes/${COLLISION_SLUG}/`),
+      await desvio(`/pt/series/${COLLISION_SLUG}/`),
+    ];
+    const inexistente = await desvio("/pt/filmes/nao-existe-em-lugar-nenhum/");
+    record(
+      "serie pedida como filme: 308 direto para a serie, tambem na segunda visita",
+      trocado.every((r) => r.startsWith("308 ") && r.endsWith(`/pt/series/${serie?.slug}/`)),
+      trocado.join(" | "),
+    );
+    record(
+      "slug nas DUAS verticais nao desvia, e o que nao existe continua 404",
+      nasDuas.every((r) => r === "200") && inexistente === "404",
+      `${nasDuas.join(" | ")} | inexistente: ${inexistente}`,
     );
 
     // ------------------------------------------------------------------ (3c)
