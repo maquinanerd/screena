@@ -76,13 +76,28 @@ describe('titulo da aba sem a marca duplicada', () => {
 
   it('(3b) Autor, pagina numerada: titulo proprio, fora do indice e canonical na pagina do autor', async () => {
     const { generateMetadata } = await import('../autores/[slug]/page')
-    const meta = await generateMetadata({
-      params: Promise.resolve({ slug: 'pablo-gameleira' }),
-      searchParams: Promise.resolve({ pagina: '2' }),
-    })
-    expect(tituloDaAba(meta.title)).toBe('Pablo Gameleira: matérias na Cinerie, página 2')
-    expect(meta.robots).toEqual({ index: false, follow: true })
-    expect(String(meta.alternates?.canonical)).toMatch(/\/pt\/autores\/pablo-gameleira\/$/)
+    const metaDa = (searchParams: Record<string, string>) =>
+      generateMetadata({
+        params: Promise.resolve({ slug: 'pablo-gameleira' }),
+        searchParams: Promise.resolve(searchParams),
+      })
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('CINERIE_PUBLIC_SITE_URL', 'https://cinerie.com')
+    vi.stubEnv('CINERIE_PUBLIC_INDEXING_ENABLED', 'true')
+    try {
+      const meta = await metaDa({ pagina: '2' })
+      expect(tituloDaAba(meta.title)).toBe('Pablo Gameleira: matérias na Cinerie, página 2')
+      expect(meta.robots).toEqual({ index: false, follow: true })
+      expect(String(meta.alternates?.canonical)).toMatch(/\/pt\/autores\/pablo-gameleira\/$/)
+      expect((await metaDa({})).robots).toHaveProperty('index', true)
+
+      // A chave de emergencia vale para as duas: nada indexa, nada segue.
+      vi.stubEnv('CINERIE_PUBLIC_INDEXING_ENABLED', 'false')
+      expect((await metaDa({})).robots).toMatchObject({ index: false, follow: false })
+      expect((await metaDa({ pagina: '2' })).robots).toMatchObject({ index: false, follow: false })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('(4) CONTROLE: com o titulo em string, o template duplicaria a marca', () => {

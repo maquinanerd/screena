@@ -14,7 +14,7 @@ import {
 } from '../../../../src/lib/author-presenter'
 import { trailBreadcrumbJsonLd, type TrailStep } from '../../../../src/lib/institutional-trail'
 import { AUTHORS_INDEX_PATH } from '../../../../src/lib/routes'
-import { SITE_URL, canonicalPublicUrl, publicRobots } from '../../../../src/lib/site'
+import { SITE_URL, canonicalPublicUrl, gatePublicRobots } from '../../../../src/lib/site'
 import { socialMetadata } from '../../../../src/lib/social-metadata'
 import { getAuthorProfile } from '../../../../src/server/news-pages'
 import '../../../_components/legal.css'
@@ -69,7 +69,7 @@ export async function generateMetadata(props: AuthorPageProps): Promise<Metadata
     // template do layout (`%s | Cinerie`) a aba saía "… na Cinerie | Cinerie".
     title: { absolute: title },
     description,
-    robots: author.page === 1 ? publicRobots(true) : { index: false, follow: true },
+    robots: gatePublicRobots({ index: author.page === 1, follow: true }),
     alternates: { canonical: canonicalUrl },
     ...socialMetadata({ type: 'profile', title, description, canonicalUrl }),
   }

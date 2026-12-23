@@ -668,6 +668,10 @@ async function main(): Promise<void> {
           // Pelo mesmo motivo: o aquecimento do sitemap, 15 s depois da subida,
           // leria o catalogo dentro da janela de medida de outra rota.
           CINERIE_SITEMAP_WARMUP: "off",
+          // O `<meta robots>` que se confere e o de PRODUCAO. Com a chave desligada,
+          // toda pagina sai `noindex, nofollow` e a prova nao distinguiria nada.
+          CINERIE_PUBLIC_INDEXING_ENABLED: "true",
+          CINERIE_PUBLIC_SITE_URL: "https://cinerie.com",
           CINERIE_SURFACE_CACHE: surfaceCache,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -817,13 +821,16 @@ async function main(): Promise<void> {
     );
     const alem = await daAna(`?pagina=${paginasDaAna + 1}`);
     const invalida = await daAna("?pagina=abc");
+    const robotsDe = (html: string) => /<meta name="robots" content="([^"]*)"/.exec(html)?.[1] ?? "(sem robots)";
     record(
-      "pagina de autor: numerada sai `noindex, follow`; acima da ultima ou invalida e 404",
+      "pagina de autor: a primeira indexa, a numerada sai `noindex, follow`; acima da ultima ou invalida e 404",
       ultima.status === 200 &&
-        ultima.html.includes('<meta name="robots" content="noindex, follow"/>') &&
+        robotsDe(primeira.html).startsWith("index, follow") &&
+        robotsDe(ultima.html) === "noindex, follow" &&
         alem.status === 404 &&
         invalida.status === 404,
-      `ultima=${ultima.status} alem=${alem.status} invalida=${invalida.status}`,
+      `primeira: ${robotsDe(primeira.html)} | ultima: ${ultima.status} ${robotsDe(ultima.html)} | ` +
+        `alem=${alem.status} invalida=${invalida.status}`,
     );
 
     // ENDERECO NA VERTICAL ERRADA: a serie pedida como filme vai para a serie; slug
