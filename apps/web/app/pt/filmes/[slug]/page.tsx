@@ -42,6 +42,7 @@ import { WATCH_ANCHOR_ID, watchBrandsRow } from '../../../../src/lib/watch-brand
 import { MOVIES_INDEX_PATH, NEWS_INDEX_PATH, SITE_URL, gatePublicRobots } from '../../../../src/lib/site'
 import { socialArt, socialMetadata } from '../../../../src/lib/social-metadata'
 import { getMoviePageData } from '../../../../src/server/movie-page'
+import { otherVerticalPath } from '../../../../src/server/other-vertical'
 import { buildMediaBand } from '../../../../src/lib/media-band-presenter'
 import { imagesGalleryPath, videosGalleryPath } from '../../../../src/lib/routes'
 import '../../../_components/detail-hero.css'
@@ -211,6 +212,9 @@ export async function generateMetadata({
 export default async function MoviePage({ params }: { params: Promise<MoviePageParams> }) {
   const { slug } = await params
   const data = await getMoviePageData(slug)
+  // Série pedida como filme, ou o contrário: a ficha existe, no outro endereço.
+  const elsewhere = data === null ? await otherVerticalPath('movie', slug) : null
+  if (elsewhere !== null) permanentRedirect(elsewhere)
   if (data === null) notFound()
 
   const redirectPath = canonicalRedirectPath(MOVIES_INDEX_PATH, slug, data.canonicalSlug)
