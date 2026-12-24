@@ -7,8 +7,8 @@
 > **Evidência:** **MEDIDO** (observado), **LI** (lido no código), **INFERIDO**
 > (deduzido).
 >
-> **Estado:** as correções estão no ramo `claude/cinerie-seo-diagnostico`. Nada foi
-> publicado, e as medidas "no ar" abaixo são de antes delas.
+> **Estado:** publicado em 24/12/2026 (PR #362, `4b826bd`). As medidas das §1 a §4 são
+> de antes; a conferência de depois está na §9.
 
 ---
 
@@ -153,6 +153,10 @@ Nada aqui foi executado.
 - **Descrições curtas** em algumas temporadas e episódios são de propósito: só dizem o que
   o banco sabe.
 
+- **Índice incompleto logo depois de um deploy.** Ver §9.2.
+- **Arquivos de pessoas e temporadas ainda lentos** quando a Cloudflare não os tem
+  guardados. Ver §9.2.
+
 ---
 
 ## 7. Conferências
@@ -189,3 +193,54 @@ de quem passou por um desvio entre filme e série o guarda por até 4 h.
 **Para desligar sem novo deploy:** `CINERIE_SITEMAP_WARMUP=off` desliga o preparo da
 subida; `CINERIE_SURFACE_CACHE=off` desliga também as contagens guardadas. O detalhe está
 em [`route-cache-and-isr-disk.md`](../operations/route-cache-and-isr-disk.md), §3.2.
+
+---
+
+## 9. Conferência no ar (24/12/2026)
+
+### 9.1 O que melhorou
+
+O site não saiu do ar na troca de versão: 104 leituras em 21 minutos, todas 200.
+
+| Item | Antes | Depois (MEDIDO) |
+| --- | --- | --- |
+| `/sitemap.xml` | sem resposta em 100 s | 200 em 0,35 s, com os 28 arquivos |
+| `/pt/autores/pablo-gameleira/` | 5,6 MB em 12,9 s | 92 KB em 0,78 s; `?pagina=2` sai `noindex, follow`; página inexistente dá 404 |
+| `/pt/filmes/breaking-bad/` | 404 | 308 para `/pt/series/breaking-bad/` |
+| `/pt/pessoas/` | 38 s na primeira visita | 0,98 s |
+| `/pt/em-breve/` e `/pt/onde-assistir/` | sem dados de coleção | `CollectionPage` presente |
+
+As 14 páginas conferidas têm o status, o `robots` e o canonical esperados.
+
+Dos 28 arquivos do sitemap, abri 19: todos deram 200, sem endereço repetido dentro do
+mesmo tipo. Os 9 que não abri são todos de episódios.
+
+### 9.2 O que ainda não está bom
+
+1. **Índice incompleto nos primeiros minutos.** Nas duas primeiras leituras depois da troca,
+   o índice veio sem episódios (e, na primeira, sem temporadas), em cerca de 21 s. Menos de
+   seis minutos depois da troca estava completo. A resposta saiu sem cache, então a
+   Cloudflare não guardou a versão incompleta. INFERIDO: a contagem esperou 10 s por uma
+   conexão livre do banco, desistiu, e o código tratou isso como falha, e não como "ainda
+   não terminou". Correção sugerida: responder `503` também nesse caso.
+2. **Arquivos lentos sem cache**, com o banco de produção (muito maior que o do teste):
+
+   | Arquivo | Tempo |
+   | --- | --- |
+   | pessoas | 25 a 57 s |
+   | temporadas | 47 e 54 s |
+   | episódios | 6 a 33 s |
+   | filmes e séries | 1 a 5 s |
+   | notícias | 7 s |
+
+   Todos cabem nos 100 s da Cloudflare. O `people-1` não melhorou: 57 s, contra 46,7 s
+   antes, medido enquanto o preparo da subida ainda usava o banco. O ganho do teste da §2.1
+   não se repetiu nesse arquivo.
+
+### 9.3 Uma queda durante a medição
+
+Em 23/12, às 18:12 UTC, a versão antiga ficou cerca de um minuto fora do ar. Eu tinha
+pedido seis páginas ao mesmo tempo, entre elas o sitemap e a página de autor, e as seis
+caíram juntas aos 20 s. INFERIDO: faltou memória (o serviço tem limite de 2 GB e ocupava
+cerca de 800 MB). Não confirmei nos registros. Desde então as medidas são feitas uma por
+vez.
