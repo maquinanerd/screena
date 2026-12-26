@@ -244,3 +244,29 @@ pedido seis páginas ao mesmo tempo, entre elas o sitemap e a página de autor, 
 caíram juntas aos 20 s. INFERIDO: faltou memória (o serviço tem limite de 2 GB e ocupava
 cerca de 800 MB). Não confirmei nos registros. Desde então as medidas são feitas uma por
 vez.
+
+### 9.4 Aviso ao Google (26/12/2026)
+
+- **Mapa reenviado** no Search Console às 18:36 UTC. O Google o baixou no mesmo minuto, sem
+  erro.
+- **Todos os 29 arquivos** foram lidos pelo Google entre 25 e 26/12, com 0 erros e 0 avisos.
+  Antes, `people-1` e `people-4` apareciam com erro, e o `people-4` não era lido desde 06/12.
+- **Nova leitura pedida** para `/pt/autores/pablo-gameleira/`. O pedido entrou na fila
+  prioritária. A última leitura era de 13/12, ainda da página de 5,6 MB, com o estado
+  "Rastreada, mas não indexada no momento". O pedido não garante a entrada no índice.
+- **O mapa cresceu** para 246.433 endereços, somados os 29 arquivos:
+
+  | Tipo | Endereços |
+  | --- | --- |
+  | episódios | 147.470 (60%) |
+  | pessoas | 33.154 |
+  | filmes | 30.227 |
+  | séries | 14.877 |
+  | temporadas | 11.160 |
+  | notícias | 9.531 |
+  | páginas fixas | 14 |
+
+  Eram 136.541 episódios no começo do diagnóstico. A decisão 1 da §5 fica mais pesada a
+  cada dia.
+- `people-2` foi lido com 10.001 endereços. É o previsto: quem passa a ser elegível entre
+  duas contagens entra no meio de um arquivo já cheio, para não empurrar os seguintes.
