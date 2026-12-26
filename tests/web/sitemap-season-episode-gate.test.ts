@@ -97,6 +97,27 @@ describe("sitemap — portao de conteudo de temporada e episodio", () => {
     }
   });
 
+  it("(5b) episodio: a PROCURA da serie dona, nas duas consultas, com os numeros da config", () => {
+    for (const block of EPISODE_BLOCKS) {
+      const trecho = between(block, "-- PROCURA DA SERIE", "-- CONTEUDO DO EPISODIO");
+      expect(trecho).toContain("${episodeGateOff}");
+      expect(trecho).toContain("OR COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_SERIES_VOTES}");
+      expect(trecho).toContain("COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_HOME_SERIES_VOTES}");
+      expect(trecho).toContain("hc.tv_show_id = t.id AND hc.country_code = ${EPISODE_GATE_HOME_COUNTRY}");
+    }
+    // A temporada NAO entra nesta regra: ela continua so com o portao de conteudo.
+    for (const block of SEASON_BLOCKS) expect(block).not.toContain("EPISODE_GATE_");
+    expect(source.split("const episodeGateOff = !isEpisodeGateEnabled();")).toHaveLength(3);
+  });
+
+  it("(5c) a chave de emergencia dos episodios e de runtime: nenhum build a menciona", () => {
+    for (const arquivo of ["Dockerfile", path.join("apps", "web", "next.config.ts")]) {
+      expect(readSourceWithoutComments(path.join(REPO_ROOT, arquivo)), arquivo).not.toContain(
+        "CINERIE_EPISODE_GATE",
+      );
+    }
+  });
+
   it("(6) contagem e pagina usam o MESMO portao, caractere a caractere", () => {
     const portao = (block: string, tipo: "season" | "episode"): string =>
       between(

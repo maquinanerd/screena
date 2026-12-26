@@ -71,6 +71,14 @@ Estas 13 invariantes sao a lei do projeto. Nao reescreva o sentido delas; cite-a
      Nao muda `index`/`noindex` de pagina nenhuma. Registro, com a decisao de
      manter os episodios no indice:
      [`DECISOES-DO-DONO-2026-10-13.md`](docs/seo/DECISOES-DO-DONO-2026-10-13.md).
+   - **Portao de PROCURA dos episodios.** Alem do portao de conteudo, o episodio so
+     indexa se a serie dona tem 1.000+ votos no TMDB, ou 10+ se brasileira. Os
+     demais ficam `noindex, follow` e fora do sitemap, e voltam sozinhos quando a
+     serie cruza o corte. Numeros num lugar so (`packages/config/src/episode-gate.ts`),
+     a mesma regra na pagina (`hasEpisodeDemand`) e no SQL do sitemap. Chave de
+     EMERGENCIA: `CINERIE_EPISODE_GATE=off` (runtime). Nao toca em temporada.
+     Medicao, cortes comparados e o estado da decisao:
+     [`DECISOES-DO-DONO-2026-12-26.md`](docs/seo/DECISOES-DO-DONO-2026-12-26.md).
 6. **Dados sem licenca clara** (`license_status` unknown/blocked ou `display_allowed=false`) nao aparecem em pagina indexavel.
 7. **pt-BR publica primeiro** — `en` e `es` sao publicados e indexados quando completos (dado + i18n de UI + hreflang), controlados por **PUBLISHED_LOCALES**; nao nascem mais permanentemente noindex. _(politica atualizada 2026-07)_
 8. **Sem pirataria** — nada de torrent, IPTV, player ilegal, link de download ou embed pirata.

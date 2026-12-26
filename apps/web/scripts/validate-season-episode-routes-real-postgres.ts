@@ -15,7 +15,9 @@
  * episodios na temporada, sinopse e imagem no episodio, heranca da serie fora do
  * indice (D3 e decisao); sitemap paginado NO BANCO dos dois tipos (shards com
  * LIMIT=2, contagem == pagina, pagina e sitemap concordando item a item, 404
- * estrito, prova instrumentada de LIMIT); e JSON-LD HTML-safe.
+ * estrito, prova instrumentada de LIMIT); a PROCURA da serie dona nos dois lados
+ * de cada corte, com a chave de emergencia, e a simulacao SQL contra o sitemap; e
+ * JSON-LD HTML-safe.
  *
  * Motor: `embedded-postgres` (PostgreSQL 16 real, EFEMERO). Zero rede/Gemini/TMDB.
  * Uso: pnpm --filter @screena/web validate:season-episode-routes
@@ -28,6 +30,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
+import {
+  EPISODE_GATE_ENV_VAR,
+  EPISODE_GATE_MIN_HOME_SERIES_VOTES,
+  EPISODE_GATE_MIN_SERIES_VOTES,
+} from "@screena/config";
 import { runChild } from "@screena/db/async-child-process";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -87,6 +94,10 @@ function locsInXml(xml: string): string[] {
 
 type PrismaLike = {
   tvShow: { create: (args: unknown) => Promise<{ id: bigint }> };
+  tvShowOriginCountry: { create: (args: unknown) => Promise<unknown> };
+  $executeRawUnsafe: (sql: string) => Promise<number>;
+  $queryRawUnsafe: <T>(sql: string) => Promise<T>;
+  $transaction: <T>(fn: (tx: PrismaLike) => Promise<T>) => Promise<T>;
   slug: { create: (args: unknown) => Promise<unknown> };
   entityTranslation: { create: (args: unknown) => Promise<unknown> };
   season: { create: (args: unknown) => Promise<{ id: bigint }> };
@@ -113,21 +124,29 @@ async function seedSeries(
     posterPath?: string | null;
     /** Titulo da linha pt-BR; ausente = o proprio `title`. */
     translationTitle?: string;
+    /** Votos no TMDB; ausente = 100 mil, bem acima de qualquer corte. */
+    votes?: number;
+    /** Pais de origem; ausente = nenhum gravado. */
+    country?: string;
   },
 ): Promise<bigint> {
-  // 1.000 votos: a serie da fixture e RELEVANTE para o portao de 24/09/2026 (a
-  // decisao do dono tira do indice serie sem pais EUA/BR, com menos de 500 votos
-  // e sem oferta no Brasil). Aqui se testa conteudo de temporada/episodio e a
-  // heranca da serie dona; relevancia tem validador proprio (validate:relevance-gate).
+  // 100 mil votos: a serie da fixture passa com folga no portao de relevancia de
+  // 24/09/2026 e no de procura dos episodios. A maior parte dos casos testa conteudo
+  // e heranca; a procura tem bloco proprio no fim, com votos explicitos.
   const tv = await prisma.tvShow.create({
     data: {
       tmdbId: opts.tmdbId,
       nameOriginal: opts.title,
       posterPath: opts.posterPath ?? null,
-      voteCountTmdb: 1000,
+      voteCountTmdb: opts.votes ?? 100_000,
     },
     select: { id: true },
   });
+  if (opts.country !== undefined) {
+    await prisma.tvShowOriginCountry.create({
+      data: { tvShowId: tv.id, countryCode: opts.country, position: 0 },
+    });
+  }
   await prisma.slug.create({
     data: { entityType: "tv", entityId: tv.id, languageCode: LANGUAGE, slug: opts.slug, isCanonical: true },
   });
@@ -268,6 +287,128 @@ async function urlsDoTipo(
     if (shard !== null) urls.push(...locsInXml(shard.xml));
   }
   return { shards: ids.length, urls };
+}
+
+/** O arquivo SQL como roda em producao: numa transacao READ ONLY, devolvendo uma linha. */
+async function runReadOnlySqlFile(prisma: PrismaLike, file: string): Promise<Record<string, unknown>> {
+  const statements = readFileSync(file, "utf8")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n")
+    .split(/;\s*(?:\n|$)/)
+    .map((stmt) => stmt.trim())
+    .filter((stmt) => stmt !== "");
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+    let rows: Record<string, unknown>[] = [];
+    for (const stmt of statements) {
+      if (/^SET\s/i.test(stmt)) await tx.$executeRawUnsafe(stmt);
+      else rows = await tx.$queryRawUnsafe<Record<string, unknown>[]>(stmt);
+    }
+    // O SET do arquivo e de SESSAO; nao pode vazar para o resto do validador.
+    for (const nome of ["default_transaction_read_only", "statement_timeout", "lock_timeout"]) {
+      await tx.$executeRawUnsafe(`RESET ${nome}`);
+    }
+    return rows[0] ?? {};
+  });
+}
+
+/**
+ * A PROCURA da serie dona (`episode-gate.ts`): os dois lados de cada corte, na
+ * pagina e no SQL do sitemap, com a chave de emergencia ligada e desligada. Todas
+ * as series daqui estao no indice por outro motivo (pais EUA/BR), entao so a
+ * procura decide.
+ */
+async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> {
+  const corte = EPISODE_GATE_MIN_SERIES_VOTES;
+  const corteBr = EPISODE_GATE_MIN_HOME_SERIES_VOTES;
+  const series = [
+    { slug: "eua-no-corte", votes: corte, country: "US", indexa: true },
+    { slug: "eua-abaixo", votes: corte - 1, country: "US", indexa: false },
+    { slug: "eua-com-votos-do-corte-br", votes: corteBr, country: "US", indexa: false },
+    { slug: "brasileira-no-corte", votes: corteBr, country: "BR", indexa: true },
+    { slug: "brasileira-abaixo", votes: corteBr - 1, country: "BR", indexa: false },
+  ];
+  for (const [i, serie] of series.entries()) {
+    const id = await seedSeries(prisma, { tmdbId: 97500000 + i, title: serie.slug, ...serie });
+    const seasonId = await seedSeason(prisma, { tvShowId: id, seasonNumber: 1, overview: SINOPSE_LONGA });
+    await seedEpisode(prisma, { seasonId, tvShowId: id, episodeNumber: 1 });
+  }
+
+  const foto = async () => {
+    // LIMIT folgado: um arquivo so por tipo, sem depender dos cortes de pagina.
+    const xml = async (tipo: string) =>
+      new Set(locsInXml((await seams.getSitemapShardXml(`sitemap-pt-BR-${tipo}-1.xml`, { limit: 1000 }))?.xml ?? ""));
+    const [eps, temporadas] = [await xml("episodes"), await xml("seasons")];
+    const linhas = [];
+    for (const { slug, indexa } of series) {
+      const pagina = await seams.getEpisodePageData(slug, 1, 1);
+      const temporada = await seams.getSeasonPageData(slug, 1);
+      linhas.push({
+        slug,
+        indexa,
+        pagina: pagina?.seo.robots.index ?? null,
+        follow: pagina?.seo.robots.follow ?? null,
+        motivo: pagina?.seo.reason ?? "",
+        mapa: eps.has(`${SITE}/pt/series/${slug}/temporadas/1/episodios/1/`),
+        temporada:
+          temporada?.seo.robots.index === true && temporadas.has(`${SITE}/pt/series/${slug}/temporadas/1/`),
+      });
+    }
+    return { linhas, total: eps.size };
+  };
+  const resumo = (linhas: { slug: string; pagina: boolean | null; mapa: boolean }[]) =>
+    linhas.map((l) => `${l.slug}=${l.pagina}/${l.mapa}`).join(" ");
+
+  delete process.env[EPISODE_GATE_ENV_VAR];
+  const ligado = await foto();
+  record(
+    35,
+    `PROCURA: episodio so indexa no corte (${corte}; brasileira ${corteBr}), e pagina e sitemap concordam`,
+    ligado.linhas.every((l) => l.pagina === l.indexa && l.mapa === l.indexa),
+    resumo(ligado.linhas),
+  );
+  record(
+    36,
+    "PROCURA: quem sai fica noindex com FOLLOW e com o motivo da procura",
+    ligado.linhas.filter((l) => !l.indexa).every((l) => l.follow === true && l.motivo.includes("votos no TMDB")),
+    ligado.linhas.find((l) => !l.indexa)?.motivo ?? "",
+  );
+  record(
+    37,
+    "PROCURA nao toca na TEMPORADA: as 5 seguem na pagina e no sitemap",
+    ligado.linhas.every((l) => l.temporada),
+    ligado.linhas.map((l) => `${l.slug}=${l.temporada}`).join(" "),
+  );
+
+  process.env[EPISODE_GATE_ENV_VAR] = "off";
+  const desligado = await foto();
+  delete process.env[EPISODE_GATE_ENV_VAR];
+  record(
+    38,
+    "CINERIE_EPISODE_GATE=off: os 5 episodios voltam, na pagina e no sitemap",
+    desligado.linhas.every((l) => l.pagina === true && l.mapa) && desligado.total === ligado.total + 3,
+    `${resumo(desligado.linhas)} total=${ligado.total}->${desligado.total}`,
+  );
+
+  // A SIMULACAO que o dono le antes de decidir mede o que o sitemap anuncia SEM a
+  // regra. Se ela divergir do sitemap, os numeros da decisao estao errados.
+  const linha = await runReadOnlySqlFile(
+    prisma,
+    path.join(repoRoot, "docs", "operations", "simulacao-episodios-no-indice.sql"),
+  );
+  const sim = linha.simulacao as { hoje: { episodios: number }; corte: number[][] } | undefined;
+  const noCorte = sim?.corte.find(([votos]) => votos === 1000);
+  const dosSitemap = ligado.linhas.filter((l) => l.mapa && !l.slug.startsWith("brasileira")).length;
+  record(
+    39,
+    "SIMULACAO: `hoje` bate com o sitemap sem a regra, e o corte de 1.000 com os episodios nao brasileiros que ficam",
+    Number(sim?.hoje.episodios) === desligado.total &&
+      (corte !== 1000 || Number(noCorte?.[1]) === ligado.total - 1) &&
+      dosSitemap === 1,
+    `hoje=${sim?.hoje.episodios} sitemap=${desligado.total} corte1000=${noCorte?.[1]} ligado=${ligado.total}`,
+  );
 }
 
 async function runChecks(prisma: PrismaLike, seams: Seams): Promise<void> {
@@ -495,6 +636,8 @@ async function runChecks(prisma: PrismaLike, seams: Seams): Promise<void> {
   );
   const sqlResumo = captured.map((q) => q.replace(/\s+/g, " ").slice(0, 90)).join(" | ");
   record(32, "prova LIMIT no banco: shard de series aplica LIMIT e nao carrega outros tipos", shardLimitado !== null && captured.length > 0 && hasLimit && noOtherTypes, `queries=${captured.length}, limit=${hasLimit}, single=${noOtherTypes} :: ${sqlResumo}`);
+
+  await runDemandChecks(prisma, seams);
 
   // ---- Seguranca JSON-LD --------------------------------------------------
   const js1 = seams.serializeJsonLd({ name: "</script><script>alert(1)</script>" });

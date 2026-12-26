@@ -66,6 +66,16 @@ no indice), em `apps/web/src/server/showcase-relevance.ts`; nenhuma pagina
 muda de `index`/`noindex` por isso. Registro:
 [`DECISOES-DO-DONO-2026-10-13.md`](../../docs/seo/DECISOES-DO-DONO-2026-10-13.md).
 
+**Portao de procura dos episodios.** Soma-se ao portao de conteudo: o episodio so
+indexa se a serie dona tem 1.000+ votos no TMDB, ou 10+ se brasileira (`BR` entre os
+paises de origem). Os demais ficam `noindex, follow` e fora do sitemap, e voltam
+sozinhos quando a serie cruza o corte. Temporadas nao entram. A regra pura e
+`hasEpisodeDemand` (`@screena/seo`), os numeros vivem em
+`packages/config/src/episode-gate.ts` e o SQL do sitemap repete o predicado. A unica
+chave e a de EMERGENCIA `CINERIE_EPISODE_GATE=off`, lida em runtime. Registro e estado
+da decisao:
+[`DECISOES-DO-DONO-2026-12-26.md`](../../docs/seo/DECISOES-DO-DONO-2026-12-26.md).
+
 Os **blocos de valor proprios** deixaram de ser pre-requisito de `index` e
 passaram a ser **alavanca de qualidade e ranqueamento** (E-E-A-T, profundidade,
 citacao em AI Overview) e sinal de "riqueza" da pagina (`hasUniqueValue`). Dado

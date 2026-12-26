@@ -257,6 +257,10 @@ function inSitemap(sitemap: Set<string>, key: string): boolean {
 async function runChecks(prisma: Raw, seams: Seams): Promise<void> {
   await seed(prisma);
   delete process.env[ENV_VAR];
+  // Aqui se mede SO a relevancia do titulo. A procura dos episodios e outra regra,
+  // com validador proprio (validate:season-episode-routes), e a simulacao de
+  // 24/09 foi escrita antes dela.
+  process.env.CINERIE_EPISODE_GATE = "off";
 
   // ---- 1. Fixture mista: pagina e sitemap, com o portao LIGADO (default) ----
   const on = await snapshot(seams);

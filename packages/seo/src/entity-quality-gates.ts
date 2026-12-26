@@ -30,6 +30,8 @@
  */
 
 import {
+  EPISODE_GATE_MIN_HOME_SERIES_VOTES,
+  EPISODE_GATE_MIN_SERIES_VOTES,
   RELEVANCE_GATE_ANCHOR_COUNTRIES,
   RELEVANCE_GATE_MIN_TMDB_VOTES,
 } from "@screena/config";
@@ -408,10 +410,34 @@ export interface EpisodeQualityGateInput {
   readonly overview: string | null;
   /** `episodes.still_path`: a imagem PROPRIA do episodio. */
   readonly stillPath: string | null;
+  /** A serie dona tem procura? Ver `hasEpisodeDemand`. */
+  readonly seriesHasDemand: boolean;
+}
+
+/** Fatos da serie dona que o portao de PROCURA le. */
+export interface EpisodeDemandInput {
+  /** `tv_shows.vote_count_tmdb`; nulo conta como 0. */
+  readonly voteCount: number | null;
+  /** Algum pais de origem e `EPISODE_GATE_HOME_COUNTRY`. */
+  readonly isHomeSeries: boolean;
 }
 
 /**
- * Episodio indexa quando tem sinopse de verdade E imagem propria.
+ * A serie dona tem procura bastante para os episodios dela irem ao indice?
+ *
+ * O SQL do sitemap e a segunda traducao desta funcao, com as mesmas constantes de
+ * `@screena/config`. O chamador trata a chave de emergencia: desligado, o portao
+ * passa sempre.
+ */
+export function hasEpisodeDemand(input: EpisodeDemandInput): boolean {
+  const votes = input.voteCount ?? 0;
+  if (votes >= EPISODE_GATE_MIN_SERIES_VOTES) return true;
+  return input.isHomeSeries && votes >= EPISODE_GATE_MIN_HOME_SERIES_VOTES;
+}
+
+/**
+ * Episodio indexa quando tem sinopse de verdade E imagem propria, e a serie dona
+ * tem procura (`hasEpisodeDemand`).
  *
  * Medido em producao em 22/09/2026, em 38 episodios sorteados: 33 se chamavam
  * "Episodio N", sem sinopse, com 23 a 56 palavras na pagina; os 5 com sinopse em
@@ -444,7 +470,14 @@ export function evaluateEpisodeQualityGate(input: EpisodeQualityGateInput): Qual
       "Episodio sem imagem propria: a pagina nao tem a cena que a ficha de episodio promete.",
     );
   }
-  return passed("episode", "eligible", "Episodio com sinopse e imagem proprias.");
+  if (!input.seriesHasDemand) {
+    return failed(
+      "episode",
+      "series_low_demand",
+      `Episodio de serie com menos de ${EPISODE_GATE_MIN_SERIES_VOTES} votos no TMDB (${EPISODE_GATE_MIN_HOME_SERIES_VOTES} se brasileira): fora do indice, com a pagina no ar. Volta sozinho quando a serie cruzar o corte.`,
+    );
+  }
+  return passed("episode", "eligible", "Episodio com sinopse e imagem proprias, de serie procurada.");
 }
 
 // ---------------------------------------------------------------------------

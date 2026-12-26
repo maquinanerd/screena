@@ -129,6 +129,9 @@ Nada aqui foi executado.
    **Recomendação:** deixar no índice só os episódios das séries mais procuradas e, até
    filmes, séries e notícias serem visitados, tirar os demais. Isso muda a decisão de
    13/10 e atinge muitas páginas, então só o dono decide.
+   **26/12/2026:** a mudança está preparada e medida, sem publicar. A contagem no banco,
+   os cortes comparados e a regra proposta estão em
+   [`DECISOES-DO-DONO-2026-12-26.md`](DECISOES-DO-DONO-2026-12-26.md).
 2. **Arquivo de notícias, filmes e séries.** As listagens mostram só o começo do catálogo.
    Páginas numeradas dariam ao Google um caminho por links até o resto, além do sitemap.
    **Recomendação:** começar pelas notícias.
