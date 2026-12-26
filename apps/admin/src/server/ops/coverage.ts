@@ -87,7 +87,7 @@ export async function readCoverageSnapshots(now: Date, days: number): Promise<Me
 /** A medida ao vivo (pesada). Teto de 60 s por consulta. */
 export async function measureCoverageLive(now: Date): Promise<Measured<CoverageMeasurement>> {
   return measure(
-    "medida ao vivo (coverage/v1 sobre movies, tv_shows, seasons, episodes, people)",
+    "medida ao vivo (coverage/v2 sobre movies, tv_shows, seasons, episodes, people)",
     () => measureCatalogCoverage(opsDb(), now, { statementTimeoutMs: 60_000 }),
     () => now,
   );

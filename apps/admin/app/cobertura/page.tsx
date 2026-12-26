@@ -117,7 +117,8 @@ export default async function CoveragePage({
       <p className="ops-lede">
         Cada coluna usa o portão que a página usa: trailer pelo gate da linha de tmdb_videos, nota pelo gate de leitura
         (decisão vigente, licença-mãe, frescor e crédito), biografia pelo texto E pela licença, indexável por slug canônico
-        pt-BR sem decisão mais restritiva. Temporada e episódio estão suspensos do índice e contam zero indexável.
+        pt-BR sem decisão mais restritiva. Temporada e episódio passam também pelo portão de conteúdo, e o episódio, pela
+        procura da série dona. O portão de relevância de filme e série não entra nesta conta.
       </p>
       <p>
         {live ? (

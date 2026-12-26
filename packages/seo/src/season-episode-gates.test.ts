@@ -7,10 +7,7 @@
  * "noindex" e reprovaria no lado "index".
  */
 
-import {
-  EPISODE_GATE_MIN_HOME_SERIES_VOTES,
-  EPISODE_GATE_MIN_SERIES_VOTES,
-} from "@screena/config";
+import { EPISODE_GATE_MIN_SERIES_VOTES } from "@screena/config";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -153,7 +150,6 @@ describe("portão de episódio", () => {
 
 describe("procura da série dona", () => {
   const corte = EPISODE_GATE_MIN_SERIES_VOTES;
-  const corteBr = EPISODE_GATE_MIN_HOME_SERIES_VOTES;
 
   it("(16) estrangeira: no corte passa, um voto abaixo não, nulo conta como zero", () => {
     expect(hasEpisodeDemand({ voteCount: corte, isHomeSeries: false })).toBe(true);
@@ -161,11 +157,9 @@ describe("procura da série dona", () => {
     expect(hasEpisodeDemand({ voteCount: null, isHomeSeries: false })).toBe(false);
   });
 
-  it("(17) brasileira: corte próprio, menor", () => {
-    expect(corteBr).toBeLessThan(corte);
-    expect(hasEpisodeDemand({ voteCount: corteBr, isHomeSeries: true })).toBe(true);
-    expect(hasEpisodeDemand({ voteCount: corteBr - 1, isHomeSeries: true })).toBe(false);
-    expect(hasEpisodeDemand({ voteCount: corteBr, isHomeSeries: false })).toBe(false);
-    expect(hasEpisodeDemand({ voteCount: null, isHomeSeries: true })).toBe(false);
+  it("(17) brasileira: passa com qualquer número de votos", () => {
+    for (const voteCount of [null, 0, 1, corte]) {
+      expect(hasEpisodeDemand({ voteCount, isHomeSeries: true }), String(voteCount)).toBe(true);
+    }
   });
 });

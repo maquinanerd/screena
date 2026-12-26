@@ -46,6 +46,9 @@ const SCHEMA = path.join(DB_DIR, "prisma", "schema.prisma");
 const requireFromDb = createRequire(path.join(DB_DIR, "package.json"));
 const LANGUAGE = "pt-BR";
 const ENV_VAR = "CINERIE_RELEVANCE_GATE";
+// Aqui se mede SO a relevancia. A procura dos episodios e mais estreita que ela: ligada,
+// "antes" e "depois" dariam o mesmo numero de episodios.
+process.env.CINERIE_EPISODE_GATE = "off";
 
 const ESCALA = Number(process.env["BENCH_ESCALA"] ?? "1");
 const FILMES = Math.max(1000, Math.round(70_000 * ESCALA));

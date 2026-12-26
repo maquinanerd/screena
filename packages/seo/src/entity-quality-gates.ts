@@ -30,7 +30,6 @@
  */
 
 import {
-  EPISODE_GATE_MIN_HOME_SERIES_VOTES,
   EPISODE_GATE_MIN_SERIES_VOTES,
   RELEVANCE_GATE_ANCHOR_COUNTRIES,
   RELEVANCE_GATE_MIN_TMDB_VOTES,
@@ -430,9 +429,7 @@ export interface EpisodeDemandInput {
  * passa sempre.
  */
 export function hasEpisodeDemand(input: EpisodeDemandInput): boolean {
-  const votes = input.voteCount ?? 0;
-  if (votes >= EPISODE_GATE_MIN_SERIES_VOTES) return true;
-  return input.isHomeSeries && votes >= EPISODE_GATE_MIN_HOME_SERIES_VOTES;
+  return input.isHomeSeries || (input.voteCount ?? 0) >= EPISODE_GATE_MIN_SERIES_VOTES;
 }
 
 /**
@@ -474,7 +471,7 @@ export function evaluateEpisodeQualityGate(input: EpisodeQualityGateInput): Qual
     return failed(
       "episode",
       "series_low_demand",
-      `Episodio de serie com menos de ${EPISODE_GATE_MIN_SERIES_VOTES} votos no TMDB (${EPISODE_GATE_MIN_HOME_SERIES_VOTES} se brasileira): fora do indice, com a pagina no ar. Volta sozinho quando a serie cruzar o corte.`,
+      `Episodio de serie sem origem brasileira e com menos de ${EPISODE_GATE_MIN_SERIES_VOTES} votos no TMDB: fora do indice, com a pagina no ar. Volta sozinho quando a serie cruzar o corte.`,
     );
   }
   return passed("episode", "eligible", "Episodio com sinopse e imagem proprias, de serie procurada.");

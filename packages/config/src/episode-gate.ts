@@ -6,11 +6,11 @@
  * proprias) e nunca o substitui. A pagina do episodio continua no ar, com
  * `noindex, follow`, e volta sozinha ao indice quando a serie cruza o corte.
  *
- * Serie BRASILEIRA tem corte proprio, menor: os votos do TMDB vem do mundo todo, e
- * uma serie muito vista so no Brasil junta poucos la. Medido em producao em
- * 26/12/2026: Turma da Monica tem 22 votos, Sitio do Picapau Amarelo tem 18.
+ * Serie BRASILEIRA fica sempre: quem vota no TMDB e o mundo todo, e o voto mede mal
+ * o que se procura no Brasil. Medido em producao em 26/12/2026: Porta dos Fundos tem
+ * 27 votos, Turma da Monica tem 22 e Sitio do Picapau Amarelo tem 18.
  *
- * Os numeros moram AQUI, num lugar so: a funcao pura de `@screena/seo` (pagina) e
+ * Os valores moram AQUI, num lugar so: a funcao pura de `@screena/seo` (pagina) e
  * o SQL do sitemap leem as mesmas constantes.
  *
  * Medicao, cortes comparados e decisao: `docs/seo/DECISOES-DO-DONO-2026-12-26.md`.
@@ -19,11 +19,8 @@
 /** Votos da serie dona no TMDB a partir dos quais os episodios vao ao indice. */
 export const EPISODE_GATE_MIN_SERIES_VOTES = 1000
 
-/** O pais cujas series usam o corte menor (`tv_show_origin_countries`). */
+/** O pais cujas series ficam com qualquer numero de votos (`tv_show_origin_countries`). */
 export const EPISODE_GATE_HOME_COUNTRY = 'BR'
-
-/** O corte das series do `EPISODE_GATE_HOME_COUNTRY`. */
-export const EPISODE_GATE_MIN_HOME_SERIES_VOTES = 10
 
 /** Nome da variavel da chave de EMERGENCIA. */
 export const EPISODE_GATE_ENV_VAR = 'CINERIE_EPISODE_GATE'

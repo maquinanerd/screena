@@ -31,11 +31,9 @@ export async function readEpisodeDemand(
   if (!isEpisodeGateEnabled()) return true;
 
   const { voteCount } = subject;
-  // A origem so muda o resultado ENTRE os dois cortes: fora dali, a resposta e a
-  // mesma com e sem ela, e a consulta seria uma ida ao banco a toa.
-  const comoEstrangeira = hasEpisodeDemand({ voteCount, isHomeSeries: false });
-  const comoBrasileira = hasEpisodeDemand({ voteCount, isHomeSeries: true });
-  if (comoEstrangeira === comoBrasileira) return comoEstrangeira;
+  // A origem so decide abaixo do corte: acima dele a consulta seria uma ida ao banco
+  // a toa.
+  if (hasEpisodeDemand({ voteCount, isHomeSeries: false })) return true;
 
   const origin = await prisma.tvShowOriginCountry.findFirst({
     where: { tvShowId: subject.seriesId, countryCode: EPISODE_GATE_HOME_COUNTRY },

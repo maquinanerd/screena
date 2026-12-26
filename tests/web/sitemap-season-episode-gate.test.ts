@@ -102,12 +102,25 @@ describe("sitemap — portao de conteudo de temporada e episodio", () => {
       const trecho = between(block, "-- PROCURA DA SERIE", "-- CONTEUDO DO EPISODIO");
       expect(trecho).toContain("${episodeGateOff}");
       expect(trecho).toContain("OR COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_SERIES_VOTES}");
-      expect(trecho).toContain("COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_HOME_SERIES_VOTES}");
+      expect(trecho).toContain("OR EXISTS (");
       expect(trecho).toContain("hc.tv_show_id = t.id AND hc.country_code = ${EPISODE_GATE_HOME_COUNTRY}");
     }
     // A temporada NAO entra nesta regra: ela continua so com o portao de conteudo.
     for (const block of SEASON_BLOCKS) expect(block).not.toContain("EPISODE_GATE_");
     expect(source.split("const episodeGateOff = !isEpisodeGateEnabled();")).toHaveLength(3);
+  });
+
+  it("(5d) a chave de emergencia muda a chave da contagem guardada", () => {
+    expect(source).toContain('|demand:${isEpisodeGateEnabled() ? "on" : "off"}`');
+  });
+
+  it("(5e) o arquivo de episodio e menor: index, contagem, corte e pagina usam o MESMO tamanho", () => {
+    // Um `limit` cru num destes pontos anuncia arquivos que a pagina nao preenche.
+    expect(source).toContain('type === "episodes" ? Math.min(limit, EPISODE_URLS_PER_FILE) : limit');
+    expect(source).toContain("guardedAggregate(prisma, type, language, coverage, urlsPerFile(type, limit), guarded)");
+    expect(source).toContain("shardCountFor(counts[type], urlsPerFile(type, limit))");
+    expect(source).toContain("shardCountFor(count, perFile)");
+    expect(source).toContain("pageRange(cuts, page, shards, perFile)");
   });
 
   it("(5c) a chave de emergencia dos episodios e de runtime: nenhum build a menciona", () => {

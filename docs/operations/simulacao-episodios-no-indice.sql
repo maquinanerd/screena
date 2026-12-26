@@ -5,15 +5,19 @@ SET lock_timeout = '2s';
 -- ============================================================================
 -- simulacao-episodios-no-indice.sql — SO LEITURA. Devolve UMA celula JSON.
 -- ============================================================================
--- Mede, no banco de producao, quantos episodios ficariam no indice em cada corte
--- de votos da serie dona. Serve para o dono decidir ANTES de qualquer mudanca
+-- Mede, no banco de producao, quantos episodios ficam no indice em cada corte de
+-- votos da serie dona. Serve para o dono decidir ANTES de qualquer mudanca
 -- (CLAUDE.md, secao 6: indexacao em massa e decisao humana).
 --
--- "HOJE" e o predicado ATUAL do sitemap de episodios
--- (apps/web/src/server/seo/sitemap-index.ts): serie dona no indice (slug
--- canonico, titulo, localizacao D3, relevancia de 24/09 e decisao efetiva),
--- sinopse de 60+ caracteres, imagem propria e decisao propria. O campo
--- `hoje.episodios` tem de bater com a soma dos arquivos `episodes-N` do sitemap.
+-- `sem_procura` e o predicado do sitemap de episodios
+-- (apps/web/src/server/seo/sitemap-index.ts) SEM o portao de procura: serie dona no
+-- indice (slug canonico, titulo, localizacao D3, relevancia de 24/09 e decisao
+-- efetiva), sinopse de 60+ caracteres, imagem propria e decisao propria. Bate com o
+-- sitemap enquanto o portao de procura nao estiver no ar, ou com
+-- CINERIE_EPISODE_GATE=off.
+--
+-- `com_procura` soma a regra de packages/config/src/episode-gate.ts: 1.000+ votos, ou
+-- serie brasileira. Bate com o sitemap depois que ela entrar no ar.
 --
 -- Custo: uma varredura dos episodios, a mesma ordem de grandeza da contagem que o
 -- proprio sitemap faz. Rodar UMA vez, fora do pico; o statement_timeout e o freio.
@@ -67,8 +71,8 @@ series_no_indice AS MATERIALIZED (
 ),
 por_serie AS MATERIALIZED (
   SELECT e.tv_show_id AS id, count(*) AS eps,
-         count(*) FILTER (WHERE e.air_date >= current_date - 90)  AS eps_90d,
-         count(*) FILTER (WHERE e.air_date >= current_date - 365) AS eps_365d
+         count(*) FILTER (WHERE e.air_date BETWEEN current_date - 90 AND current_date)  AS eps_90d,
+         count(*) FILTER (WHERE e.air_date BETWEEN current_date - 365 AND current_date) AS eps_365d
     FROM episodes e
     JOIN series_no_indice si ON si.id = e.tv_show_id
     JOIN seasons se ON se.id = e.season_id
@@ -89,8 +93,11 @@ base AS MATERIALIZED (
 )
 SELECT json_build_object(
   'gerado_em', now(),
-  'hoje', (SELECT json_build_object('episodios', sum(eps), 'series', count(*),
+  'sem_procura', (SELECT json_build_object('episodios', sum(eps), 'series', count(*),
                                     'exibidos_90d', sum(eps_90d), 'exibidos_365d', sum(eps_365d)) FROM base),
+  'com_procura', (SELECT json_build_object('episodios', sum(eps), 'series', count(*),
+                                    'exibidos_90d', sum(eps_90d), 'exibidos_365d', sum(eps_365d))
+                    FROM base WHERE votos >= 1000 OR brasileira),
   'corte', (
     SELECT json_agg(json_build_array(v.n,
              (SELECT COALESCE(sum(eps), 0) FROM base WHERE votos >= v.n),
@@ -98,7 +105,7 @@ SELECT json_build_object(
              (SELECT COALESCE(sum(eps), 0) FROM base WHERE votos >= v.n AND brasileira),
              (SELECT count(*) FROM base WHERE votos >= v.n AND brasileira),
              (SELECT COALESCE(sum(eps_365d), 0) FROM base WHERE votos >= v.n)) ORDER BY v.n)
-      FROM (VALUES (1), (10), (20), (50), (100), (200), (300), (500), (1000), (1500),
+      FROM (VALUES (0), (1), (10), (20), (50), (100), (200), (300), (500), (1000), (1500),
                    (2000), (3000), (5000)) AS v(n)
   ),
   'corte_colunas', json_build_array('votos_min', 'episodios', 'series', 'episodios_br', 'series_br', 'exibidos_365d'),

@@ -30,11 +30,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
-import {
-  EPISODE_GATE_ENV_VAR,
-  EPISODE_GATE_MIN_HOME_SERIES_VOTES,
-  EPISODE_GATE_MIN_SERIES_VOTES,
-} from "@screena/config";
+import { EPISODE_GATE_ENV_VAR, EPISODE_GATE_MIN_SERIES_VOTES } from "@screena/config";
 import { runChild } from "@screena/db/async-child-process";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -126,8 +122,8 @@ async function seedSeries(
     translationTitle?: string;
     /** Votos no TMDB; ausente = 100 mil, bem acima de qualquer corte. */
     votes?: number;
-    /** Pais de origem; ausente = nenhum gravado. */
-    country?: string;
+    /** Paises de origem, na ordem gravada; ausente = nenhum. */
+    countries?: readonly string[];
   },
 ): Promise<bigint> {
   // 100 mil votos: a serie da fixture passa com folga no portao de relevancia de
@@ -142,10 +138,8 @@ async function seedSeries(
     },
     select: { id: true },
   });
-  if (opts.country !== undefined) {
-    await prisma.tvShowOriginCountry.create({
-      data: { tvShowId: tv.id, countryCode: opts.country, position: 0 },
-    });
+  for (const [position, countryCode] of (opts.countries ?? []).entries()) {
+    await prisma.tvShowOriginCountry.create({ data: { tvShowId: tv.id, countryCode, position } });
   }
   await prisma.slug.create({
     data: { entityType: "tv", entityId: tv.id, languageCode: LANGUAGE, slug: opts.slug, isCanonical: true },
@@ -322,13 +316,13 @@ async function runReadOnlySqlFile(prisma: PrismaLike, file: string): Promise<Rec
  */
 async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> {
   const corte = EPISODE_GATE_MIN_SERIES_VOTES;
-  const corteBr = EPISODE_GATE_MIN_HOME_SERIES_VOTES;
   const series = [
-    { slug: "eua-no-corte", votes: corte, country: "US", indexa: true },
-    { slug: "eua-abaixo", votes: corte - 1, country: "US", indexa: false },
-    { slug: "eua-com-votos-do-corte-br", votes: corteBr, country: "US", indexa: false },
-    { slug: "brasileira-no-corte", votes: corteBr, country: "BR", indexa: true },
-    { slug: "brasileira-abaixo", votes: corteBr - 1, country: "BR", indexa: false },
+    { slug: "eua-no-corte", votes: corte, countries: ["US"], indexa: true },
+    { slug: "eua-abaixo", votes: corte - 1, countries: ["US"], indexa: false },
+    { slug: "eua-sem-voto", votes: 0, countries: ["US"], indexa: false },
+    { slug: "brasileira-sem-voto", votes: 0, countries: ["BR"], indexa: true },
+    // O Brasil vale em QUALQUER posicao da lista de paises.
+    { slug: "coproducao-brasileira", votes: 1, countries: ["US", "BR"], indexa: true },
   ];
   for (const [i, serie] of series.entries()) {
     const id = await seedSeries(prisma, { tmdbId: 97500000 + i, title: serie.slug, ...serie });
@@ -341,6 +335,10 @@ async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> 
     const xml = async (tipo: string) =>
       new Set(locsInXml((await seams.getSitemapShardXml(`sitemap-pt-BR-${tipo}-1.xml`, { limit: 1000 }))?.xml ?? ""));
     const [eps, temporadas] = [await xml("episodes"), await xml("seasons")];
+    // O INDEX, com arquivos de 2 enderecos: a CONTAGEM tem de aplicar a mesma regra
+    // que a pagina do arquivo, senao ele anuncia arquivos a mais ou a menos.
+    const index = await seams.getSitemapIndexXml({ limit: 2 });
+    const arquivos = locsInXml(index.xml).filter((loc) => loc.includes("-episodes-")).length;
     const linhas = [];
     for (const { slug, indexa } of series) {
       const pagina = await seams.getEpisodePageData(slug, 1, 1);
@@ -356,7 +354,7 @@ async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> 
           temporada?.seo.robots.index === true && temporadas.has(`${SITE}/pt/series/${slug}/temporadas/1/`),
       });
     }
-    return { linhas, total: eps.size };
+    return { linhas, total: eps.size, arquivos };
   };
   const resumo = (linhas: { slug: string; pagina: boolean | null; mapa: boolean }[]) =>
     linhas.map((l) => `${l.slug}=${l.pagina}/${l.mapa}`).join(" ");
@@ -365,7 +363,7 @@ async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> 
   const ligado = await foto();
   record(
     35,
-    `PROCURA: episodio so indexa no corte (${corte}; brasileira ${corteBr}), e pagina e sitemap concordam`,
+    `PROCURA: episodio so indexa com ${corte} votos na serie, ou se ela e brasileira; pagina e sitemap concordam`,
     ligado.linhas.every((l) => l.pagina === l.indexa && l.mapa === l.indexa),
     resumo(ligado.linhas),
   );
@@ -388,26 +386,57 @@ async function runDemandChecks(prisma: PrismaLike, seams: Seams): Promise<void> 
   record(
     38,
     "CINERIE_EPISODE_GATE=off: os 5 episodios voltam, na pagina e no sitemap",
-    desligado.linhas.every((l) => l.pagina === true && l.mapa) && desligado.total === ligado.total + 3,
+    desligado.linhas.every((l) => l.pagina === true && l.mapa) && desligado.total === ligado.total + 2,
     `${resumo(desligado.linhas)} total=${ligado.total}->${desligado.total}`,
   );
 
-  // A SIMULACAO que o dono le antes de decidir mede o que o sitemap anuncia SEM a
-  // regra. Se ela divergir do sitemap, os numeros da decisao estao errados.
+  record(
+    39,
+    "PROCURA na CONTAGEM: o index anuncia exatamente os arquivos que cabem, ligado e desligado",
+    ligado.arquivos === Math.ceil(ligado.total / 2) &&
+      desligado.arquivos === Math.ceil(desligado.total / 2) &&
+      desligado.arquivos > ligado.arquivos,
+    `ligado=${ligado.total} em ${ligado.arquivos} desligado=${desligado.total} em ${desligado.arquivos}`,
+  );
+
+  // A SIMULACAO que o dono le antes de decidir. Se ela divergir do sitemap, os
+  // numeros da decisao estao errados.
   const linha = await runReadOnlySqlFile(
     prisma,
     path.join(repoRoot, "docs", "operations", "simulacao-episodios-no-indice.sql"),
   );
-  const sim = linha.simulacao as { hoje: { episodios: number }; corte: number[][] } | undefined;
-  const noCorte = sim?.corte.find(([votos]) => votos === 1000);
-  const dosSitemap = ligado.linhas.filter((l) => l.mapa && !l.slug.startsWith("brasileira")).length;
+  const sim = linha.simulacao as
+    | { sem_procura: { episodios: number }; com_procura: { episodios: number }; corte: number[][] }
+    | undefined;
+  // Colunas do corte: votos_min, episodios, series, episodios_br, series_br, exibidos_365d.
+  const zero = sim?.corte.find(([votos]) => votos === 0);
   record(
-    39,
-    "SIMULACAO: `hoje` bate com o sitemap sem a regra, e o corte de 1.000 com os episodios nao brasileiros que ficam",
-    Number(sim?.hoje.episodios) === desligado.total &&
-      (corte !== 1000 || Number(noCorte?.[1]) === ligado.total - 1) &&
-      dosSitemap === 1,
-    `hoje=${sim?.hoje.episodios} sitemap=${desligado.total} corte1000=${noCorte?.[1]} ligado=${ligado.total}`,
+    40,
+    "SIMULACAO: sem e com a procura batem com o sitemap, e as brasileiras estao contadas",
+    Number(sim?.sem_procura.episodios) === desligado.total &&
+      Number(sim?.com_procura.episodios) === ligado.total &&
+      Number(zero?.[1]) === desligado.total &&
+      Number(zero?.[3]) === 2 &&
+      Number(zero?.[4]) === 2,
+    `sem=${sim?.sem_procura.episodios}/${desligado.total} com=${sim?.com_procura.episodios}/${ligado.total} brasileiros=${zero?.[3]}`,
+  );
+
+  // O PAINEL (apps/admin, Cobertura) conta com um SQL proprio, sem o portao de
+  // localizacao da serie. Por isso o que se compara e a DIFERENCA que a regra faz.
+  const { coverageSql } = await import("../../../services/sync/src/scheduler/runtime/coverage");
+  const doPainel = async () => {
+    const [row] = await prisma.$queryRawUnsafe<{ indexable: number }[]>(coverageSql("episode"));
+    return Number(row?.indexable);
+  };
+  const painelLigado = await doPainel();
+  process.env[EPISODE_GATE_ENV_VAR] = "off";
+  const painelDesligado = await doPainel();
+  delete process.env[EPISODE_GATE_ENV_VAR];
+  record(
+    41,
+    "PAINEL: a regra tira da Cobertura os mesmos episodios que tira do sitemap",
+    painelDesligado - painelLigado === desligado.total - ligado.total && painelLigado > 0,
+    `painel=${painelDesligado}->${painelLigado} sitemap=${desligado.total}->${ligado.total}`,
   );
 }
 
