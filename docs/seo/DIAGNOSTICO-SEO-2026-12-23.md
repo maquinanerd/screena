@@ -121,7 +121,8 @@ de posição, que depende de o Google reavaliar o site.
 
 ## 5. Decisões do dono
 
-Nada aqui foi executado.
+Nada aqui foi executado sem o sim dele. A decisão 1 foi aprovada em 28/12/2026; a 2 e a 3
+seguem abertas.
 
 1. **Episódios no índice.** São 136.541 endereços, 59% do sitemap, com 63 a 193 palavras
    por página na amostra. O Google visita cerca de 360 endereços por dia (medido em
@@ -129,8 +130,8 @@ Nada aqui foi executado.
    **Recomendação:** deixar no índice só os episódios das séries mais procuradas e, até
    filmes, séries e notícias serem visitados, tirar os demais. Isso muda a decisão de
    13/10 e atinge muitas páginas, então só o dono decide.
-   **26/12/2026:** a mudança está preparada e medida, sem publicar. A contagem no banco,
-   os cortes comparados e a regra proposta estão em
+   **Aprovada pelo dono em 28/12/2026**, depois de ver a contagem no banco e os cortes
+   comparados. A regra e os números estão em
    [`DECISOES-DO-DONO-2026-12-26.md`](DECISOES-DO-DONO-2026-12-26.md).
 2. **Arquivo de notícias, filmes e séries.** As listagens mostram só o começo do catálogo.
    Páginas numeradas dariam ao Google um caminho por links até o resto, além do sitemap.

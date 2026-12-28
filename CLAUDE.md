@@ -68,11 +68,10 @@ Estas 13 invariantes sao a lei do projeto. Nao reescreva o sentido delas; cite-a
      novidades, rankings, trilhos em alta, "Em breve", "Mais aguardados") na
      home, em `/pt/filmes`, `/pt/series`, `/pt/explorar` e `/pt/em-breve`: so
      destacam titulo que esta no indice (`apps/web/src/server/showcase-relevance.ts`).
-     Nao muda `index`/`noindex` de pagina nenhuma. Registro, com a decisao de
-     manter os episodios no indice:
+     Nao muda `index`/`noindex` de pagina nenhuma. Registro:
      [`DECISOES-DO-DONO-2026-10-13.md`](docs/seo/DECISOES-DO-DONO-2026-10-13.md).
-   - **Portao de PROCURA dos episodios (PROPOSTA de 26/12/2026: nao juntar na `main`
-     sem o sim do dono).** Alem do portao de conteudo, o episodio so indexa se a
+   - **Portao de PROCURA dos episodios (decisao do dono de 28/12/2026, nasce
+     ligado).** Alem do portao de conteudo, o episodio so indexa se a
      serie dona tem 1.000+ votos no TMDB ou e brasileira. Os demais ficam `noindex,
      follow` e fora do sitemap, e voltam sozinhos quando a serie cruza o corte.
      Corte num lugar so (`packages/config/src/episode-gate.ts`), a mesma regra na

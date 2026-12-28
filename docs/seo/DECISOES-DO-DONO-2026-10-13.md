@@ -60,6 +60,11 @@ outras páginas de vitrine: ver **H3**.
 
 ## H2 · Episódios continuam como estão
 
+> **Substituída em 28/12/2026.** O dono aprovou deixar no índice só os episódios das
+> séries procuradas:
+> [`DECISOES-DO-DONO-2026-12-26.md`](DECISOES-DO-DONO-2026-12-26.md). O texto abaixo
+> fica como registro do que valeu até lá.
+
 **Decisão.** A sessão propôs tirar do índice as páginas de episódio (~125 mil
 URLs no sitemap, cerca de 100 palavras cada: sinopse, data e stills). **O dono
 decidiu manter.** O portão de conteúdo de 22/09/2026 continua sendo a regra

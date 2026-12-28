@@ -1,11 +1,12 @@
-# Proposta ao dono — 26/12/2026 (episódios no índice só das séries procuradas)
+# Decisão do dono — proposta em 26/12/2026, aprovada em 28/12/2026 (episódios no índice só das séries procuradas)
 
-> **Status: PROPOSTA, aguardando o sim do dono.** O `CLAUDE.md` §6 reserva a ele a
+> **Status: APROVADA pelo dono em 28/12/2026.** O `CLAUDE.md` §6 reserva a ele a
 > indexação em massa. Em 26/12/2026 ele autorizou **preparar** a mudança e ver os
-> números antes ("Sim, prepare"). Não autorizou publicar. Quando ele decidir, esta
-> linha passa a dizer o quê e quando.
+> números antes ("Sim, prepare"). Em 28/12/2026, com os números de P2 e as perdas de
+> P5 à vista, respondeu **"Sim, pode publicar"**: enviar, juntar na `main` e publicar
+> a regra de P1, com o corte de 1.000 votos e a exceção para toda série brasileira.
 >
-> Se aprovada, substitui a **H2** de
+> Substitui a **H2** de
 > [`DECISOES-DO-DONO-2026-10-13.md`](DECISOES-DO-DONO-2026-10-13.md) ("Episódios
 > continuam como estão").
 
