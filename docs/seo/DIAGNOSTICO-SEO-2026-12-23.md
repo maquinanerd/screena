@@ -7,8 +7,8 @@
 > **Evidência:** **MEDIDO** (observado), **LI** (lido no código), **INFERIDO**
 > (deduzido).
 >
-> **Estado:** as correções estão no ramo `claude/cinerie-seo-diagnostico`. Nada foi
-> publicado, e as medidas "no ar" abaixo são de antes delas.
+> **Estado:** publicado em 24/12/2026 (PR #362, `4b826bd`). As medidas das §1 a §4 são
+> de antes; a conferência de depois está na §9.
 
 ---
 
@@ -121,7 +121,8 @@ de posição, que depende de o Google reavaliar o site.
 
 ## 5. Decisões do dono
 
-Nada aqui foi executado.
+Nada aqui foi executado sem o sim dele. A decisão 1 foi aprovada em 28/12/2026; a 2 e a 3
+seguem abertas.
 
 1. **Episódios no índice.** São 136.541 endereços, 59% do sitemap, com 63 a 193 palavras
    por página na amostra. O Google visita cerca de 360 endereços por dia (medido em
@@ -129,6 +130,9 @@ Nada aqui foi executado.
    **Recomendação:** deixar no índice só os episódios das séries mais procuradas e, até
    filmes, séries e notícias serem visitados, tirar os demais. Isso muda a decisão de
    13/10 e atinge muitas páginas, então só o dono decide.
+   **Aprovada pelo dono em 28/12/2026**, depois de ver a contagem no banco e os cortes
+   comparados. A regra e os números estão em
+   [`DECISOES-DO-DONO-2026-12-26.md`](DECISOES-DO-DONO-2026-12-26.md).
 2. **Arquivo de notícias, filmes e séries.** As listagens mostram só o começo do catálogo.
    Páginas numeradas dariam ao Google um caminho por links até o resto, além do sitemap.
    **Recomendação:** começar pelas notícias.
@@ -152,6 +156,10 @@ Nada aqui foi executado.
   listagens** (T3) continuam como estavam.
 - **Descrições curtas** em algumas temporadas e episódios são de propósito: só dizem o que
   o banco sabe.
+
+- **Índice incompleto logo depois de um deploy.** Ver §9.2.
+- **Arquivos de pessoas e temporadas ainda lentos** quando a Cloudflare não os tem
+  guardados. Ver §9.2.
 
 ---
 
@@ -189,3 +197,80 @@ de quem passou por um desvio entre filme e série o guarda por até 4 h.
 **Para desligar sem novo deploy:** `CINERIE_SITEMAP_WARMUP=off` desliga o preparo da
 subida; `CINERIE_SURFACE_CACHE=off` desliga também as contagens guardadas. O detalhe está
 em [`route-cache-and-isr-disk.md`](../operations/route-cache-and-isr-disk.md), §3.2.
+
+---
+
+## 9. Conferência no ar (24/12/2026)
+
+### 9.1 O que melhorou
+
+O site não saiu do ar na troca de versão: 104 leituras em 21 minutos, todas 200.
+
+| Item | Antes | Depois (MEDIDO) |
+| --- | --- | --- |
+| `/sitemap.xml` | sem resposta em 100 s | 200 em 0,35 s, com os 28 arquivos |
+| `/pt/autores/pablo-gameleira/` | 5,6 MB em 12,9 s | 92 KB em 0,78 s; `?pagina=2` sai `noindex, follow`; página inexistente dá 404 |
+| `/pt/filmes/breaking-bad/` | 404 | 308 para `/pt/series/breaking-bad/` |
+| `/pt/pessoas/` | 38 s na primeira visita | 0,98 s |
+| `/pt/em-breve/` e `/pt/onde-assistir/` | sem dados de coleção | `CollectionPage` presente |
+
+As 14 páginas conferidas têm o status, o `robots` e o canonical esperados.
+
+Dos 28 arquivos do sitemap, abri 19: todos deram 200, sem endereço repetido dentro do
+mesmo tipo. Os 9 que não abri são todos de episódios.
+
+### 9.2 O que ainda não está bom
+
+1. **Índice incompleto nos primeiros minutos.** Nas duas primeiras leituras depois da troca,
+   o índice veio sem episódios (e, na primeira, sem temporadas), em cerca de 21 s. Menos de
+   seis minutos depois da troca estava completo. A resposta saiu sem cache, então a
+   Cloudflare não guardou a versão incompleta. INFERIDO: a contagem esperou 10 s por uma
+   conexão livre do banco, desistiu, e o código tratou isso como falha, e não como "ainda
+   não terminou". Correção sugerida: responder `503` também nesse caso.
+2. **Arquivos lentos sem cache**, com o banco de produção (muito maior que o do teste):
+
+   | Arquivo | Tempo |
+   | --- | --- |
+   | pessoas | 25 a 57 s |
+   | temporadas | 47 e 54 s |
+   | episódios | 6 a 33 s |
+   | filmes e séries | 1 a 5 s |
+   | notícias | 7 s |
+
+   Todos cabem nos 100 s da Cloudflare. O `people-1` não melhorou: 57 s, contra 46,7 s
+   antes, medido enquanto o preparo da subida ainda usava o banco. O ganho do teste da §2.1
+   não se repetiu nesse arquivo.
+
+### 9.3 Uma queda durante a medição
+
+Em 23/12, às 18:12 UTC, a versão antiga ficou cerca de um minuto fora do ar. Eu tinha
+pedido seis páginas ao mesmo tempo, entre elas o sitemap e a página de autor, e as seis
+caíram juntas aos 20 s. INFERIDO: faltou memória (o serviço tem limite de 2 GB e ocupava
+cerca de 800 MB). Não confirmei nos registros. Desde então as medidas são feitas uma por
+vez.
+
+### 9.4 Aviso ao Google (26/12/2026)
+
+- **Mapa reenviado** no Search Console às 18:36 UTC. O Google o baixou no mesmo minuto, sem
+  erro.
+- **Todos os 29 arquivos** foram lidos pelo Google entre 25 e 26/12, com 0 erros e 0 avisos.
+  Antes, `people-1` e `people-4` apareciam com erro, e o `people-4` não era lido desde 06/12.
+- **Nova leitura pedida** para `/pt/autores/pablo-gameleira/`. O pedido entrou na fila
+  prioritária. A última leitura era de 13/12, ainda da página de 5,6 MB, com o estado
+  "Rastreada, mas não indexada no momento". O pedido não garante a entrada no índice.
+- **O mapa cresceu** para 246.433 endereços, somados os 29 arquivos:
+
+  | Tipo | Endereços |
+  | --- | --- |
+  | episódios | 147.470 (60%) |
+  | pessoas | 33.154 |
+  | filmes | 30.227 |
+  | séries | 14.877 |
+  | temporadas | 11.160 |
+  | notícias | 9.531 |
+  | páginas fixas | 14 |
+
+  Eram 136.541 episódios no começo do diagnóstico. A decisão 1 da §5 fica mais pesada a
+  cada dia.
+- `people-2` foi lido com 10.001 endereços. É o previsto: quem passa a ser elegível entre
+  duas contagens entra no meio de um arquivo já cheio, para não empurrar os seguintes.

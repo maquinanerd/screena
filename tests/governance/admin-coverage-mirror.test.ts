@@ -15,9 +15,14 @@
  * (a contagem SQL igual a contagem do gate TypeScript) fica no validador do painel.
  */
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { RATING_STALE_POLICY } from '@screena/config'
+import {
+  EPISODE_GATE_ENV_VAR,
+  EPISODE_GATE_HOME_COUNTRY,
+  EPISODE_GATE_MIN_SERIES_VOTES,
+  RATING_STALE_POLICY,
+} from '@screena/config'
 import { YOUTUBE_VIDEO_ID_PATTERN } from '@screena/public-contracts'
 
 import { isDisplayableTrailerRow, type TrailerRow } from '../../apps/web/src/lib/trailer-presenter'
@@ -156,6 +161,19 @@ describe('nota exibivel: SQL x toPublicRating', () => {
 })
 
 describe('indexavel e titulo', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('a procura da serie dona entra no episodio, e so nele, com os valores da config', () => {
+    const procura = `>= ${EPISODE_GATE_MIN_SERIES_VOTES}`
+    expect(coverageSql('episode')).toContain(procura)
+    expect(coverageSql('episode')).toContain(`hc.country_code = '${EPISODE_GATE_HOME_COUNTRY}'`)
+    expect(coverageSql('season')).not.toContain(procura)
+    vi.stubEnv(EPISODE_GATE_ENV_VAR, 'off')
+    expect(coverageSql('episode')).not.toContain(procura)
+  })
+
   it('os tipos suspensos sao os mesmos da valvula da pagina', () => {
     expect([...SUSPENDED_INDEX_KINDS].sort()).toEqual([...SUSPENDED_PAGE_TYPES].sort())
   })

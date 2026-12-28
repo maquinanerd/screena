@@ -14,3 +14,4 @@ export * from "./omdb-budget.js";
 export * from "./omdb-rotation.js";
 export * from "./catalog-languages.js";
 export * from "./relevance-gate.js";
+export * from "./episode-gate.js";

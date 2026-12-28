@@ -7,6 +7,7 @@
  * "noindex" e reprovaria no lado "index".
  */
 
+import { EPISODE_GATE_MIN_SERIES_VOTES } from "@screena/config";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -15,6 +16,7 @@ import {
   SYNOPSIS_TRIM_CHARS,
   evaluateEpisodeQualityGate,
   evaluateSeasonQualityGate,
+  hasEpisodeDemand,
   hasRealSynopsis,
   synopsisLength,
   type EpisodeQualityGateInput,
@@ -101,6 +103,7 @@ describe("portão de episódio", () => {
     seriesInIndex: true,
     overview: sinopse(80),
     stillPath: "/still.jpg",
+    seriesHasDemand: true,
   };
 
   it("(10) sinopse de verdade e imagem própria: indexa", () => {
@@ -131,5 +134,32 @@ describe("portão de episódio", () => {
     expect(evaluateEpisodeQualityGate({ ...completo, seriesInIndex: false }).code).toBe(
       "series_not_in_index",
     );
+  });
+
+  it("(14) série sem procura: fora, com motivo próprio — e volta com ela", () => {
+    const fora = evaluateEpisodeQualityGate({ ...completo, seriesHasDemand: false });
+    expect(fora).toMatchObject({ passed: false, gate: "episode", code: "series_low_demand" });
+    expect(evaluateEpisodeQualityGate(completo).passed).toBe(true);
+  });
+
+  it("(15) a procura não substitui o conteúdo: sem sinopse, o motivo é a sinopse", () => {
+    const v = evaluateEpisodeQualityGate({ ...completo, overview: null, seriesHasDemand: false });
+    expect(v.code).toBe("no_episode_synopsis");
+  });
+});
+
+describe("procura da série dona", () => {
+  const corte = EPISODE_GATE_MIN_SERIES_VOTES;
+
+  it("(16) estrangeira: no corte passa, um voto abaixo não, nulo conta como zero", () => {
+    expect(hasEpisodeDemand({ voteCount: corte, isHomeSeries: false })).toBe(true);
+    expect(hasEpisodeDemand({ voteCount: corte - 1, isHomeSeries: false })).toBe(false);
+    expect(hasEpisodeDemand({ voteCount: null, isHomeSeries: false })).toBe(false);
+  });
+
+  it("(17) brasileira: passa com qualquer número de votos", () => {
+    for (const voteCount of [null, 0, 1, corte]) {
+      expect(hasEpisodeDemand({ voteCount, isHomeSeries: true }), String(voteCount)).toBe(true);
+    }
   });
 });

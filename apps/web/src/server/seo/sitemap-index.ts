@@ -54,6 +54,9 @@
 
 import { getPrismaClient } from "@screena/db/server";
 import {
+  EPISODE_GATE_HOME_COUNTRY,
+  EPISODE_GATE_MIN_SERIES_VOTES,
+  isEpisodeGateEnabled,
   isRelevanceGateEnabled,
   RELEVANCE_GATE_ANCHOR_COUNTRIES,
   RELEVANCE_GATE_MIN_TMDB_VOTES,
@@ -559,6 +562,22 @@ function resolveLimit(opts?: SitemapPageOptions): number {
     : SITEMAP_URL_LIMIT;
 }
 
+/**
+ * Enderecos por arquivo de EPISODIO.
+ *
+ * O custo de um arquivo e o trecho de ids que ele varre ENTRE dois cortes, e nao o
+ * que ele lista. Com a procura da serie, menos da metade dos episodios com conteudo
+ * passa: a 10.000 por arquivo, cada um varreria mais que o dobro de linhas. Eles ja
+ * levavam de 6 a 33 s (23/12/2026), com {@link SITEMAP_PAGE_TIMEOUT_MS} de teto. Com
+ * 4.000 os trechos ficam do tamanho que tinham.
+ */
+export const EPISODE_URLS_PER_FILE = 4_000;
+
+/** Enderecos por arquivo deste tipo. Um limite de teste, menor, sempre prevalece. */
+function urlsPerFile(type: EntitySitemapType, limit: number): number {
+  return type === "episodes" ? Math.min(limit, EPISODE_URLS_PER_FILE) : limit;
+}
+
 function isoOrNull(date: Date | null): string | null {
   return date === null ? null : date.toISOString();
 }
@@ -583,6 +602,8 @@ async function aggregateEntity(
 ): Promise<Aggregate> {
   // Chave de EMERGENCIA do portao de relevancia, lida a cada consulta (runtime).
   const relevanceOff = !isRelevanceGateEnabled();
+  // Chave de EMERGENCIA do portao de procura dos episodios, tambem em runtime.
+  const episodeGateOff = !isEpisodeGateEnabled();
   const absentMovie = absentDecisionFor(coverage, "movie");
   const absentTv = absentDecisionFor(coverage, "tv");
   const absentPerson = absentDecisionFor(coverage, "person");
@@ -925,6 +946,19 @@ async function aggregateEntity(
           WHERE sd.entity_type = 'tv' AND sd.entity_id = s.entity_id
             AND sd.language_code = ${language} AND sd.is_current = true
           LIMIT 1), ${absentTv}) = 'index'
+        -- PROCURA DA SERIE: o episodio so vai ao indice se a serie dona tem votos
+        -- bastantes no TMDB, ou se e brasileira. Mesmo predicado de
+        -- hasEpisodeDemand, que a pagina usa, com os numeros de @screena/config. O
+        -- primeiro termo e a chave de emergencia CINERIE_EPISODE_GATE=off.
+        -- NUNCA use crase neste comentario: ela fecha o template literal.
+        AND (
+          ${episodeGateOff}
+          OR COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_SERIES_VOTES}
+          OR EXISTS (
+            SELECT 1 FROM tv_show_origin_countries hc
+            WHERE hc.tv_show_id = t.id AND hc.country_code = ${EPISODE_GATE_HOME_COUNTRY}
+          )
+        )
         -- CONTEUDO DO EPISODIO (saida da valvula de 2026-08-27 por dado, a pedido
         -- do dono em 22/09/2026): sinopse de verdade E imagem propria. E o portao
         -- da pagina (evaluateEpisodeQualityGate).
@@ -1403,6 +1437,8 @@ async function pageSeasonEpisode(
 ): Promise<SitemapXmlUrl[]> {
   // Chave de EMERGENCIA do portao de relevancia, lida a cada consulta (runtime).
   const relevanceOff = !isRelevanceGateEnabled();
+  // Chave de EMERGENCIA do portao de procura dos episodios, tambem em runtime.
+  const episodeGateOff = !isEpisodeGateEnabled();
   const absentTv = absentDecisionFor(coverage, "tv");
   const absentSeason = absentDecisionFor(coverage, "season");
   const absentEpisode = absentDecisionFor(coverage, "episode");
@@ -1541,6 +1577,19 @@ async function pageSeasonEpisode(
           WHERE sd.entity_type = 'tv' AND sd.entity_id = s.entity_id
             AND sd.language_code = ${language} AND sd.is_current = true
           LIMIT 1), ${absentTv}) = 'index'
+        -- PROCURA DA SERIE: o episodio so vai ao indice se a serie dona tem votos
+        -- bastantes no TMDB, ou se e brasileira. Mesmo predicado de
+        -- hasEpisodeDemand, que a pagina usa, com os numeros de @screena/config. O
+        -- primeiro termo e a chave de emergencia CINERIE_EPISODE_GATE=off.
+        -- NUNCA use crase neste comentario: ela fecha o template literal.
+        AND (
+          ${episodeGateOff}
+          OR COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_SERIES_VOTES}
+          OR EXISTS (
+            SELECT 1 FROM tv_show_origin_countries hc
+            WHERE hc.tv_show_id = t.id AND hc.country_code = ${EPISODE_GATE_HOME_COUNTRY}
+          )
+        )
         -- CONTEUDO DO EPISODIO (saida da valvula de 2026-08-27 por dado, a pedido
         -- do dono em 22/09/2026): sinopse de verdade E imagem propria. E o portao
         -- da pagina (evaluateEpisodeQualityGate).
@@ -1734,7 +1783,7 @@ export function eligibleStaticRoutes(
  * que isola um cenario) conta sempre, direto, como antes.
  *
  * A chave leva idioma, tipo, tamanho do arquivo (os cortes dependem dele), quais
- * gates de decisao estao armados e a chave de emergencia do portao de relevancia:
+ * gates de decisao estao armados e as chaves de emergencia (relevancia e episodios):
  * se qualquer um muda, a contagem anterior nao serve de resposta. ARMADO ou nao, e
  * nunca o numero de decisoes: o numero de um tipo novo muda a cada linha gravada, e
  * com ele na chave toda contagem pareceria nova ate o tipo chegar ao piso.
@@ -1847,11 +1896,12 @@ function guardedAggregate(
   type: EntitySitemapType,
   language: string,
   coverage: DecisionCoverage,
+  /** Enderecos por ARQUIVO deste tipo ({@link urlsPerFile}): os cortes dependem dele. */
   limit: number,
   guarded: boolean,
 ): Promise<Aggregate> {
   if (!guarded) return aggregateEntity(prisma, type, language, coverage, limit);
-  const key = `${language}|${type}|${limit}|${armedGatesKey(coverage)}|relevance:${isRelevanceGateEnabled() ? "on" : "off"}`;
+  const key = `${language}|${type}|${limit}|${armedGatesKey(coverage)}|relevance:${isRelevanceGateEnabled() ? "on" : "off"}|demand:${isEpisodeGateEnabled() ? "on" : "off"}`;
   const guards = countsGuards();
   const guard = HEAVY_SITEMAP_TYPES.includes(type) ? guards.heavy : guards.light;
   return guard.get(key, () =>
@@ -1918,7 +1968,7 @@ async function allEntityCounts(
   // pelo motivo certo.
   const countType = async (type: EntitySitemapType): Promise<void> => {
     try {
-      const agg = await guardedAggregate(prisma, type, language, coverage, limit, guarded);
+      const agg = await guardedAggregate(prisma, type, language, coverage, urlsPerFile(type, limit), guarded);
       counts[type] = agg.count;
       maxLastmod[type] = agg.maxLastmod;
     } catch (error) {
@@ -2050,7 +2100,7 @@ export async function getSitemapIndexXml(
       // Fora do index: tipo cuja contagem falhou ou que estourou o SEU teto. Os
       // demais seguem — a correcao de 2026-09-11 inteira mora nesta linha.
       if (!ceilingReport.published.includes(type)) continue;
-      const shards = shardCountFor(counts[type], limit);
+      const shards = shardCountFor(counts[type], urlsPerFile(type, limit));
       const lastmod = isoOrNull(maxLastmod[type]);
       for (let page = 1; page <= shards; page += 1) {
         entries.push({
@@ -2148,13 +2198,14 @@ export async function getSitemapShardXml(
     }
 
     const entityType = type as EntitySitemapType;
+    const perFile = urlsPerFile(entityType, limit);
     // Uma contagem (deste tipo) para saber quantos shards existem.
     const { count, cuts } = await guardedAggregate(
       prisma,
       entityType,
       language,
       coverage,
-      limit,
+      perFile,
       client === undefined,
     );
     // O MESMO teto que o index aplica, pela mesma funcao. Se so o index cortasse,
@@ -2169,18 +2220,18 @@ export async function getSitemapShardXml(
       console.error(`[sitemap] ${describeSitemapCeilingVerdict(ceiling)}`);
       return null;
     }
-    const shards = shardCountFor(count, limit);
+    const shards = shardCountFor(count, perFile);
     if (page > shards) return null; // pagina acima do total -> 404
 
     // SO a pagina pedida, deste tipo: do corte da pagina anterior ao desta.
-    const range = pageRange(cuts, page, shards, limit);
+    const range = pageRange(cuts, page, shards, perFile);
     const read = <T>(run: (db: SitemapQueryClient) => Promise<T>): Promise<T> =>
       withStatementTimeout(prisma, client === undefined, SITEMAP_PAGE_TIMEOUT_MS, run);
     const urls =
       entityType === "seasons" || entityType === "episodes"
         ? await read((db) => pageSeasonEpisode(db, entityType, language, range, coverage))
         : entityType === "imagens" || entityType === "videos"
-          ? await read((db) => pageGallery(db, entityType, language, limit, (page - 1) * limit, coverage))
+          ? await read((db) => pageGallery(db, entityType, language, perFile, (page - 1) * perFile, coverage))
           : pageRowsToUrls(
               entityType,
               await read((db) => pageEntity(db, entityType, language, range, coverage)),

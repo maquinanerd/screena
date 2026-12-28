@@ -24,8 +24,10 @@
  *                     `RATING_STALE_POLICY`, `score_type` e credito
  *   biografia      -> texto E `biography_source_status` exibivel
  *   indexavel      -> slug canonico pt-BR E nenhuma decisao vigente mais
- *                     restritiva que `index`; temporada e episodio estao
- *                     SUSPENSOS pela valvula de 2026-08-27 e contam zero
+ *                     restritiva que `index`; temporada e episodio, tambem o
+ *                     portao de conteudo; episodio, tambem a procura da serie dona
+ *                     (v2, 26/12/2026). O portao de relevancia de filme e serie nao
+ *                     entra nesta conta
  *
  * Os gates vivem em `apps/web`, que um servico nao importa. A copia em SQL e
  * travada por teste de espelho (mesmas constantes) e pelo validador com PostgreSQL
@@ -43,10 +45,16 @@
  */
 
 import type { PrismaClient } from '@screena/db/server'
-import { RATING_SOURCES, RATING_STALE_POLICY } from '@screena/config'
+import {
+  EPISODE_GATE_HOME_COUNTRY,
+  EPISODE_GATE_MIN_SERIES_VOTES,
+  isEpisodeGateEnabled,
+  RATING_SOURCES,
+  RATING_STALE_POLICY,
+} from '@screena/config'
 
 /** Versao do metodo. Mudar qualquer definicao abaixo muda a versao. */
-export const COVERAGE_METHOD_VERSION = 'coverage/v1'
+export const COVERAGE_METHOD_VERSION = 'coverage/v2'
 
 /** Os tipos medidos. */
 export const COVERAGE_KINDS = ['movie', 'tv', 'season', 'episode', 'person'] as const
@@ -109,6 +117,21 @@ function seriesSlugSql(seriesIdColumn: string): string {
       SELECT 1 FROM slugs s
        WHERE s.entity_type = 'tv'::"EntityType" AND s.entity_id = ${seriesIdColumn}
          AND s.language_code = '${COVERAGE_PAGE_LANGUAGE}' AND s.is_canonical = true)`
+}
+
+/**
+ * A serie dona tem procura? Espelha `hasEpisodeDemand` (`@screena/seo`), com as mesmas
+ * constantes e a mesma chave de emergencia, lida a cada medida.
+ */
+function seriesDemandSql(seriesIdColumn: string): string {
+  if (!isEpisodeGateEnabled()) return 'true'
+  return `EXISTS (
+      SELECT 1 FROM tv_shows t
+       WHERE t.id = ${seriesIdColumn}
+         AND (COALESCE(t.vote_count_tmdb, 0) >= ${EPISODE_GATE_MIN_SERIES_VOTES}
+           OR EXISTS (
+             SELECT 1 FROM tv_show_origin_countries hc
+              WHERE hc.tv_show_id = t.id AND hc.country_code = '${EPISODE_GATE_HOME_COUNTRY}')))`
 }
 
 /** Nenhuma decisao vigente mais restritiva que `index` para a entidade. */
@@ -290,6 +313,7 @@ function kindSql(kind: CoverageKind): KindSql {
           AND ${seriesSlugSql('e.tv_show_id')}
           AND ${realSynopsisSql('e.overview')}
           AND ${nonEmpty('e.still_path')}
+          AND ${seriesDemandSql('e.tv_show_id')}
           AND ${noRestrictiveDecisionSql('episode', 'e.id')})`,
       }
     case 'person':
